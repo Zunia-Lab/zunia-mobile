@@ -54,12 +54,21 @@ class ReviewRow extends StatelessWidget {
     required this.value,
     this.mono = false,
     this.note,
+    this.noteMono = false,
+    this.noteSemanticsLabel,
   });
 
   final String label;
   final String value;
   final bool mono;
   final String? note;
+
+  /// The note is an address or an id: monospace.
+  final bool noteMono;
+
+  /// What a screen reader says for the note when it is shortened on screen
+  /// (an address cut to its ends is read whole).
+  final String? noteSemanticsLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -86,7 +95,10 @@ class ReviewRow extends StatelessWidget {
                   Text(
                     note!,
                     textAlign: TextAlign.end,
-                    style: zuniaSans(fontSize: 11, color: s.fgDim, height: 1.35),
+                    semanticsLabel: noteSemanticsLabel,
+                    style: noteMono
+                        ? zuniaMono(fontSize: 11, color: s.fgMuted, height: 1.35)
+                        : zuniaSans(fontSize: 11, color: s.fgDim, height: 1.35),
                   ),
                 ],
               ],
@@ -234,20 +246,134 @@ class RawTextBlock extends StatelessWidget {
   }
 }
 
-/// Warnings the user should read before approving, as one list.
-class ReviewWarnings extends StatelessWidget {
-  const ReviewWarnings({super.key, required this.warnings, this.title = 'Check before approving'});
+/// Warnings the user should read before approving, one amber line each.
+///
+/// Closed, the first warning fits one line (cut with an ellipsis) and "+N
+/// more" counts the rest; a tap opens every warning in full, each on its own
+/// line, and another tap closes them. Nothing is dropped: a screen reader
+/// always hears every warning whole. What stops a signature (a lookalike
+/// site, blind signing, an expired request) is a callout, never this line.
+class ReviewWarnings extends StatefulWidget {
+  const ReviewWarnings({super.key, required this.warnings});
 
   final List<String> warnings;
-  final String title;
+
+  @override
+  State<ReviewWarnings> createState() => _ReviewWarningsState();
+}
+
+class _ReviewWarningsState extends State<ReviewWarnings> {
+  bool _open = false;
+
+  void _toggle() {
+    ZuniaHaptics.selection();
+    setState(() => _open = !_open);
+  }
+
+  /// Whether [text] needs more than one line in [width].
+  bool _cut(BuildContext context, String text, TextStyle style, double width) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: width);
+    final cut = painter.didExceedMaxLines;
+    painter.dispose();
+    return cut;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final warnings = widget.warnings;
     if (warnings.isEmpty) return const SizedBox.shrink();
-    return ZuniaCallout(
-      tone: ZuniaCalloutTone.warning,
-      title: title,
-      body: warnings.map((w) => '• $w').join('\n'),
+    final s = ZuniaSemanticsExt.of(context);
+    final more = warnings.length - 1;
+    final text = zuniaSans(fontSize: 12, height: 1.4, color: s.warningFg);
+    final count = zuniaMono(fontSize: 10.5, color: s.warning);
+    Widget icon() => Icon(Icons.warning_amber_rounded, size: 14, color: s.warning);
+    Widget chevron() => AnimatedRotation(
+          turns: _open ? 0.5 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: Icon(Icons.expand_more_rounded, size: 16, color: s.warning),
+        );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Icon, gaps and the box's padding; "+N more" and the chevron when shown.
+        final room = constraints.maxWidth - 14 - 8 - 18 - (more > 0 ? 64 : 0) - 20;
+        final opens = more > 0 || _cut(context, warnings.first, text, room > 40 ? room : 40);
+
+        final Widget lines = _open
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < warnings.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(padding: const EdgeInsets.only(top: 2), child: icon()),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(warnings[i], style: text)),
+                        if (i == 0) ...[const SizedBox(width: 6), chevron()],
+                      ],
+                    ),
+                  ],
+                ],
+              )
+            : Row(
+                children: [
+                  icon(),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      warnings.first,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: false,
+                      style: text,
+                    ),
+                  ),
+                  if (more > 0) ...[
+                    const SizedBox(width: 8),
+                    Text('+$more more', style: count),
+                  ],
+                  if (opens) ...[const SizedBox(width: 4), chevron()],
+                ],
+              );
+
+        final box = Ink(
+          padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+          decoration: BoxDecoration(
+            color: s.warningFill,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: s.warningLine),
+          ),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: lines,
+          ),
+        );
+
+        // Every warning, whole, whatever is on screen.
+        return Semantics(
+          container: true,
+          button: opens,
+          expanded: opens ? _open : null,
+          label: 'Check before approving. ${warnings.join(' ')}',
+          onTap: opens ? _toggle : null,
+          excludeSemantics: true,
+          child: Material(
+            type: MaterialType.transparency,
+            child: opens
+                ? InkWell(borderRadius: BorderRadius.circular(10), onTap: _toggle, child: box)
+                : box,
+          ),
+        );
+      },
     );
   }
 }
