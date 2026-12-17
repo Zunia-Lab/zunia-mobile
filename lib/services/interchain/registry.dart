@@ -34,6 +34,7 @@ class CatalogChainRegistry implements ChainRegistry {
         coinMinimalDenom: entry.coinMinimalDenom,
         network: entry.network,
         rest: entry.rest,
+        restFallbacks: entry.restFallbacks,
         features: entry.features,
       );
 

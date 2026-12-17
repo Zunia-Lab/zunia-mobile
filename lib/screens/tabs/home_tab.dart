@@ -377,7 +377,9 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     ];
     final failures = portfolio.failures;
     final failing = failures.values
-        .where((f) => f.kind != ChainReadFailureKind.readsDisabled)
+        .where((f) =>
+            f.kind != ChainReadFailureKind.readsDisabled &&
+            f.kind != ChainReadFailureKind.retired)
         .length;
 
     final toolbar = SliverPadding(

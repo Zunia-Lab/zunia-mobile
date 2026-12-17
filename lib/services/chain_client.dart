@@ -30,6 +30,10 @@ enum ChainReadFailureKind {
   /// The wallet is not allowed to talk to endpoints at all.
   readsDisabled,
 
+  /// The network is officially shut down; nothing is asked of it. A neutral
+  /// state, not an error.
+  retired,
+
   /// No REST endpoint is configured for this chain.
   noEndpoint,
 
@@ -68,6 +72,8 @@ class ChainReadFailure {
         ChainReadFailureKind.readsDisabled =>
           'Live reads are off, so the wallet has not asked any endpoint for '
               'this balance.',
+        ChainReadFailureKind.retired =>
+          'This network has been retired, so the wallet no longer reads it.',
         ChainReadFailureKind.noEndpoint =>
           'This network has no REST endpoint configured, so there is nothing '
               'to ask.',
@@ -303,6 +309,14 @@ class ProposalInfo {
   final ({double yes, double no, double veto, double abstain})? tally;
 }
 
+/// The REST bases of one chain, and the one that answered last this session.
+class _EndpointSet {
+  _EndpointSet(this.bases);
+
+  List<String> bases;
+  String? working;
+}
+
 class ChainClient {
   ChainClient({required this.enabled, this.timeout = _defaultTimeout})
       : _http = HttpClient() {
@@ -318,13 +332,96 @@ class ChainClient {
 
   final HttpClient _http;
 
-  static String? _restOf(ChainEntry chain) {
-    final rest = chain.rest;
-    if (rest == null || rest.isEmpty) return null;
-    return rest.endsWith('/') ? rest.substring(0, rest.length - 1) : rest;
+  /// Endpoint sets by every base they contain, filled as chains are read. A
+  /// read is only ever sent to a base listed for the chain it belongs to.
+  static final Map<String, _EndpointSet> _sets = {};
+
+  /// Forgets which endpoint answered last. Tests only.
+  @visibleForTesting
+  static void forgetWorkingEndpoints() {
+    for (final set in _sets.values) {
+      set.working = null;
+    }
   }
 
+  static String _strip(String url) => url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+
+  /// The base to build URLs from: the one that answered last, else the
+  /// primary. Null for a retired chain or one with no endpoint.
+  static String? _restOf(ChainEntry chain) {
+    if (chain.isRetired) return null;
+    final rest = chain.rest;
+    if (rest == null || rest.isEmpty) return null;
+    final bases = <String>[];
+    for (final url in [rest, ...chain.restFallbacks]) {
+      final base = _strip(url);
+      if (base.isNotEmpty && !bases.contains(base)) bases.add(base);
+    }
+    final set = _sets[bases.first] ?? _EndpointSet(bases);
+    set.bases = bases;
+    for (final base in bases) {
+      _sets[base] = set;
+    }
+    return set.working ?? bases.first;
+  }
+
+  /// Every REST base for [chain], the one that answered last first. Empty for
+  /// a retired chain or one with no endpoint. For readers that take a list.
+  static List<String> restBases(ChainEntry chain) {
+    final first = _restOf(chain);
+    if (first == null) return const [];
+    final set = _sets[first]!;
+    return [
+      if (set.working != null) set.working!,
+      for (final b in set.bases)
+        if (b != set.working) b,
+    ];
+  }
+
+  static bool _failsOver(ChainReadFailure failure) =>
+      switch (failure.kind) {
+        ChainReadFailureKind.unreachable || ChainReadFailureKind.timedOut => true,
+        ChainReadFailureKind.badStatus => (failure.statusCode ?? 0) >= 500,
+        _ => false,
+      };
+
+  /// Reads [url]; on a timeout, a network error or an HTTP 5xx, repeats the
+  /// same path on the next endpoint listed for the chain, and remembers the
+  /// one that answered.
   Future<_JsonRead> _readJson(String url) async {
+    _EndpointSet? set;
+    String? base;
+    for (final entry in _sets.entries) {
+      if (url == entry.key || url.startsWith('${entry.key}/') || url.startsWith('${entry.key}?')) {
+        set = entry.value;
+        base = entry.key;
+        break;
+      }
+    }
+    if (set == null || base == null) return _readOnce(url);
+    final path = url.substring(base.length);
+    final order = [
+      if (set.working != null) set.working!,
+      for (final b in set.bases)
+        if (b != set.working) b,
+    ];
+    _JsonRead? last;
+    for (final candidate in order) {
+      final read = await _readOnce('$candidate$path');
+      final failure = read.failure;
+      if (failure == null || !_failsOver(failure)) {
+        // A 4xx or a parsed body is an answer from this node.
+        if (failure == null || failure.kind == ChainReadFailureKind.badStatus) {
+          set.working = candidate;
+        }
+        return read;
+      }
+      last = read;
+    }
+    return last!;
+  }
+
+  Future<_JsonRead> _readOnce(String url) async {
     if (!enabled) {
       return const _JsonRead.failed(
         ChainReadFailure(ChainReadFailureKind.readsDisabled),
@@ -497,8 +594,10 @@ class ChainClient {
     }
     final rest = _restOf(chain);
     if (rest == null) {
-      return const BalanceUnavailable(
-        ChainReadFailure(ChainReadFailureKind.noEndpoint),
+      return BalanceUnavailable(
+        ChainReadFailure(
+          chain.isRetired ? ChainReadFailureKind.retired : ChainReadFailureKind.noEndpoint,
+        ),
       );
     }
     final denom = chain.coinMinimalDenom;

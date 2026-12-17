@@ -9,6 +9,7 @@
 library;
 
 import 'package:zunia_mobile/chains/chain_catalog.dart';
+import 'package:zunia_mobile/services/chain_client.dart';
 import 'package:zunia_mobile/services/interchain/lcd.dart';
 import 'package:zunia_mobile/services/interchain/types.dart';
 
@@ -73,13 +74,13 @@ class ChainReader {
   bool get enabled => _readsAllowed();
 
   HttpLcdClient? _clientFor(ChainEntry chain) {
-    final rest = chain.rest?.trim().replaceAll(RegExp(r'/+$'), '');
-    if (rest == null || rest.isEmpty) return null;
+    final bases = ChainClient.restBases(chain);
+    if (bases.isEmpty) return null;
     return _clients.putIfAbsent(
-      '${chain.chainId}|$rest',
+      '${chain.chainId}|${bases.join(',')}',
       () => HttpLcdClient(
         chainId: chain.chainId,
-        endpoints: [rest],
+        endpoints: bases,
         timeout: _timeout,
         readsAllowed: _readsAllowed,
         fetch: _fetch,
