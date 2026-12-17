@@ -8,11 +8,14 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:zunia_mobile/connect/pairing_uri.dart';
 
-/// Reown (WalletConnect) project id. Public by design; override with
+/// WalletConnect project id: the wallet project "Zunia" on
+/// dashboard.walletconnect.com, the one its WalletGuide listing belongs to,
+/// so connections and signatures count toward that listing. Only the Android
+/// and iOS app ids are allowed to use it. Public by design; override with
 /// `--dart-define=WALLETCONNECT_PROJECT_ID=...`.
 const String kWalletConnectProjectId = String.fromEnvironment(
   'WALLETCONNECT_PROJECT_ID',
-  defaultValue: '6849915e8e2ab5f9c6ed91b1b7d851ad',
+  defaultValue: '47e7120a941551587e9e7139f2bdea48',
 );
 
 const String kWalletConnectRelayUrl = 'wss://relay.walletconnect.com';
