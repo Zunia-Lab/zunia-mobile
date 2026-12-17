@@ -8,10 +8,11 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:zunia_mobile/connect/pairing_uri.dart';
 
-/// WalletConnect Cloud project id from `--dart-define=WALLETCONNECT_PROJECT_ID=...`
+/// Reown (WalletConnect) project id. Public by design; override with
+/// `--dart-define=WALLETCONNECT_PROJECT_ID=...`.
 const String kWalletConnectProjectId = String.fromEnvironment(
   'WALLETCONNECT_PROJECT_ID',
-  defaultValue: '',
+  defaultValue: '6849915e8e2ab5f9c6ed91b1b7d851ad',
 );
 
 const String kWalletConnectRelayUrl = 'wss://relay.walletconnect.com';
