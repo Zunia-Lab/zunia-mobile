@@ -23,6 +23,7 @@ import 'package:zunia_core/zunia_core.dart';
 
 import 'package:zunia_mobile/tx/gas_fee.dart';
 import 'package:zunia_mobile/chains/chain_catalog.dart';
+import 'package:zunia_mobile/services/chain_client.dart';
 import 'package:zunia_mobile/crypto/wallet_kernel.dart';
 import 'package:zunia_mobile/security/signing_gate.dart';
 import 'package:zunia_mobile/services/broadcast_service.dart';
@@ -483,7 +484,8 @@ class TxEngine {
   }
 
   Future<int> _simulate(ChainEntry chain, String txBytesBase64) async {
-    final rest = chain.rest?.replaceAll(RegExp(r'/$'), '');
+    final bases = ChainClient.restBases(chain);
+    final rest = bases.isEmpty ? chain.rest?.replaceAll(RegExp(r'/$'), '') : bases.first;
     if (rest == null || rest.isEmpty) {
       throw const TxException('no REST endpoint');
     }

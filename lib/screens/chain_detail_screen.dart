@@ -173,9 +173,15 @@ class _ChainDetailScreenState extends ConsumerState<ChainDetailScreen> {
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: ZuniaCallout(
-                      tone: ZuniaCalloutTone.warning,
-                      title: 'Balance not available',
-                      body: '${read!.failure!.message} This is not a statement that the account is empty.',
+                      tone: read!.failure!.kind == ChainReadFailureKind.retired
+                          ? ZuniaCalloutTone.info
+                          : ZuniaCalloutTone.warning,
+                      title: read.failure!.kind == ChainReadFailureKind.retired
+                          ? 'Network retired'
+                          : 'Balance not available',
+                      body: read.failure!.kind == ChainReadFailureKind.retired
+                          ? read.failure!.message
+                          : '${read.failure!.message} This is not a statement that the account is empty.',
                     ),
                   ),
                 const SizedBox(height: 12),

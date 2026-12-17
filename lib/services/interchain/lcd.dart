@@ -91,7 +91,12 @@ typedef LcdClientFactory = LcdClient Function(ChainInfo chain);
 List<String> lcdEndpointsFromChain(ChainInfo chain) {
   final rest = chain.rest?.trim();
   if (rest == null || rest.isEmpty) return const [];
-  return [rest.replaceAll(RegExp(r'/+$'), '')];
+  final out = <String>[];
+  for (final url in [rest, ...chain.restFallbacks]) {
+    final base = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isNotEmpty && !out.contains(base)) out.add(base);
+  }
+  return out;
 }
 
 @immutable

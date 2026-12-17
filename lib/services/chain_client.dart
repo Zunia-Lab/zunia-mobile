@@ -30,6 +30,10 @@ enum ChainReadFailureKind {
   /// The wallet is not allowed to talk to endpoints at all.
   readsDisabled,
 
+  /// The network is officially shut down; nothing is asked of it. A neutral
+  /// state, not an error.
+  retired,
+
   /// No REST endpoint is configured for this chain.
   noEndpoint,
 
@@ -68,6 +72,8 @@ class ChainReadFailure {
         ChainReadFailureKind.readsDisabled =>
           'Live reads are off, so the wallet has not asked any endpoint for '
               'this balance.',
+        ChainReadFailureKind.retired =>
+          'This network has been retired, so the wallet no longer reads it.',
         ChainReadFailureKind.noEndpoint =>
           'This network has no REST endpoint configured, so there is nothing '
               'to ask.',
@@ -303,6 +309,14 @@ class ProposalInfo {
   final ({double yes, double no, double veto, double abstain})? tally;
 }
 
+/// The REST bases of one chain, and the one that answered last this session.
+class _EndpointSet {
+  _EndpointSet(this.bases);
+
+  List<String> bases;
+  String? working;
+}
+
 class ChainClient {
   ChainClient({required this.enabled, this.timeout = _defaultTimeout})
       : _http = HttpClient() {
@@ -318,13 +332,106 @@ class ChainClient {
 
   final HttpClient _http;
 
-  static String? _restOf(ChainEntry chain) {
-    final rest = chain.rest;
-    if (rest == null || rest.isEmpty) return null;
-    return rest.endsWith('/') ? rest.substring(0, rest.length - 1) : rest;
+  /// Endpoint sets by chain id, filled as chains are read.
+  static final Map<String, _EndpointSet> _sets = {};
+
+  /// The chains that list each base, for chains with more than one endpoint.
+  /// A read fails over only when its base belongs to exactly one of them, so
+  /// it is only ever sent to a base listed for the chain it reads.
+  static final Map<String, Set<String>> _owners = {};
+
+  /// Forgets every endpoint seen and which one answered last. Tests only.
+  @visibleForTesting
+  static void forgetWorkingEndpoints() {
+    _sets.clear();
+    _owners.clear();
   }
 
+  static String _strip(String url) => url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+
+  /// The base to build URLs from: the one that answered last, else the
+  /// primary. Null for a retired chain or one with no endpoint.
+  static String? _restOf(ChainEntry chain) {
+    if (chain.isRetired) return null;
+    final rest = chain.rest;
+    if (rest == null || rest.isEmpty) return null;
+    final bases = <String>[];
+    for (final url in [rest, ...chain.restFallbacks]) {
+      final base = _strip(url);
+      if (base.isNotEmpty && !bases.contains(base)) bases.add(base);
+    }
+    if (bases.isEmpty) return null;
+    final set = _sets.putIfAbsent(chain.chainId, () => _EndpointSet(bases));
+    set.bases = bases;
+    // A chain with one endpoint (every chain a dApp adds) has nothing to fail
+    // over to, so it cannot make another chain's base look shared.
+    if (bases.length > 1) {
+      for (final base in bases) {
+        (_owners[base] ??= <String>{}).add(chain.chainId);
+      }
+    }
+    final working = set.working;
+    return working != null && bases.contains(working) ? working : bases.first;
+  }
+
+  /// Every REST base for [chain], the one that answered last first. Empty for
+  /// a retired chain or one with no endpoint. For readers that take a list.
+  static List<String> restBases(ChainEntry chain) {
+    final first = _restOf(chain);
+    if (first == null) return const [];
+    return [
+      first,
+      for (final b in _sets[chain.chainId]!.bases)
+        if (b != first) b,
+    ];
+  }
+
+  static bool _failsOver(ChainReadFailure failure) =>
+      switch (failure.kind) {
+        ChainReadFailureKind.unreachable || ChainReadFailureKind.timedOut => true,
+        ChainReadFailureKind.badStatus => (failure.statusCode ?? 0) >= 500,
+        _ => false,
+      };
+
+  /// Reads [url]; on a timeout, a network error or an HTTP 5xx, repeats the
+  /// same path on the next endpoint listed for the chain, and remembers the
+  /// one that answered.
   Future<_JsonRead> _readJson(String url) async {
+    // The longest listed base the URL starts with names the chain.
+    String? base;
+    for (final candidate in _owners.keys) {
+      if (url != candidate && !url.startsWith('$candidate/') && !url.startsWith('$candidate?')) continue;
+      if (base == null || candidate.length > base.length) base = candidate;
+    }
+    final owners = base == null ? null : _owners[base];
+    // A base two chains list does not say which one the URL reads, and failing
+    // over to the other chain's nodes would answer for the wrong network.
+    final set = owners != null && owners.length == 1 ? _sets[owners.first] : null;
+    if (base == null || set == null || !set.bases.contains(base)) return _readOnce(url);
+    final path = url.substring(base.length);
+    final working = set.working;
+    final order = [
+      if (working != null && set.bases.contains(working)) working,
+      for (final b in set.bases)
+        if (b != working) b,
+    ];
+    _JsonRead? last;
+    for (final candidate in order) {
+      final read = await _readOnce('$candidate$path');
+      final failure = read.failure;
+      if (failure == null || !_failsOver(failure)) {
+        // A 4xx or a parsed body is an answer from this node.
+        if (failure == null || failure.kind == ChainReadFailureKind.badStatus) {
+          set.working = candidate;
+        }
+        return read;
+      }
+      last = read;
+    }
+    return last!;
+  }
+
+  Future<_JsonRead> _readOnce(String url) async {
     if (!enabled) {
       return const _JsonRead.failed(
         ChainReadFailure(ChainReadFailureKind.readsDisabled),
@@ -497,8 +604,10 @@ class ChainClient {
     }
     final rest = _restOf(chain);
     if (rest == null) {
-      return const BalanceUnavailable(
-        ChainReadFailure(ChainReadFailureKind.noEndpoint),
+      return BalanceUnavailable(
+        ChainReadFailure(
+          chain.isRetired ? ChainReadFailureKind.retired : ChainReadFailureKind.noEndpoint,
+        ),
       );
     }
     final denom = chain.coinMinimalDenom;

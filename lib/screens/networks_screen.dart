@@ -34,6 +34,9 @@ extension NetworkFilterLabel on NetworkFilter {
 }) {
   final rows = all.where((c) {
     if (!c.matches(query)) return false;
+    // Retired networks cannot be added; one already enabled stays listed so it
+    // can be turned off.
+    if (c.isRetired && !enabled.contains(c.chainId)) return false;
     return switch (filter) {
       NetworkFilter.all => true,
       NetworkFilter.mainnet => !c.isTestnet,

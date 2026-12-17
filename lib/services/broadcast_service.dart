@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:zunia_mobile/chains/chain_catalog.dart';
+import 'package:zunia_mobile/services/chain_client.dart';
 
 const _timeout = Duration(seconds: 20);
 
@@ -96,7 +97,10 @@ class BroadcastService {
 
   String _restOf(String chainId) {
     final chain = ChainCatalog.instance.find(chainId);
-    final rest = chain?.rest?.replaceAll(RegExp(r'/$'), '');
+    // The endpoint that answered last, so a signed tx is not sent to a node
+    // known to be down. The POST is never repeated on another node.
+    final bases = chain == null ? const <String>[] : ChainClient.restBases(chain);
+    final rest = bases.isEmpty ? chain?.rest?.replaceAll(RegExp(r'/$'), '') : bases.first;
     if (rest == null || rest.isEmpty) {
       throw BroadcastException('No REST endpoint for $chainId');
     }

@@ -26,6 +26,9 @@ class ChainEntry {
     this.gasPriceStep,
     this.rpc,
     this.rest,
+    this.restFallbacks = const [],
+    this.rpcFallbacks = const [],
+    this.status,
     this.iconUrl,
     this.features,
     this.registrySlug,
@@ -35,6 +38,13 @@ class ChainEntry {
     this.ethPubKeyTypeUrl,
     this.coinGeckoId,
   });
+
+  static List<String> _stringList(Object? raw) => raw is List
+      ? [
+          for (final value in raw)
+            if (value is String && value.isNotEmpty) value,
+        ]
+      : const [];
 
   factory ChainEntry.fromJson(Map<String, dynamic> json) {
     final gas = json['gasPriceStep'] as Map<String, dynamic>?;
@@ -57,6 +67,9 @@ class ChainEntry {
             },
       rpc: json['rpc'] as String?,
       rest: json['rest'] as String?,
+      restFallbacks: _stringList(json['restFallbacks']),
+      rpcFallbacks: _stringList(json['rpcFallbacks']),
+      status: json['status'] as String?,
       iconUrl: json['iconUrl'] as String?,
       // Null when the key is absent, never []: "nobody told us" and "this
       // chain declares no capabilities" are different facts, and only the
@@ -101,6 +114,21 @@ class ChainEntry {
   final Map<String, double>? gasPriceStep;
   final String? rpc;
   final String? rest;
+
+  /// Other live REST / RPC endpoints for the same chain, tried in order after
+  /// [rest] / [rpc] fail. Empty on custom chains and on a catalog built with
+  /// `--no-probe`.
+  final List<String> restFallbacks;
+  final List<String> rpcFallbacks;
+
+  /// `live`, `unreachable` (no REST node answered when the catalog was built;
+  /// still tried) or `killed` (cosmos/chain-registry says the network is shut
+  /// down). Null on custom chains and on a catalog built with `--no-probe`.
+  final String? status;
+
+  /// The network is officially shut down: it is not read, and not offered.
+  bool get isRetired => status == 'killed';
+
   final String? iconUrl;
 
   /// Registry capability flags, e.g. `['cosmwasm']`.
@@ -224,6 +252,9 @@ class ChainEntry {
         if (gasPriceStep != null) 'gasPriceStep': gasPriceStep,
         if (rpc != null) 'rpc': rpc,
         if (rest != null) 'rest': rest,
+        if (restFallbacks.isNotEmpty) 'restFallbacks': restFallbacks,
+        if (rpcFallbacks.isNotEmpty) 'rpcFallbacks': rpcFallbacks,
+        if (status != null) 'status': status,
         if (iconUrl != null) 'iconUrl': iconUrl,
         if (features != null) 'features': features,
         if (registrySlug != null) 'registrySlug': registrySlug,
@@ -349,6 +380,8 @@ class ChainCatalog {
     return sorted(
       all
           .where((c) => filter == 'all' || c.network == filter)
+          // A retired network cannot be added; pickers do not offer it.
+          .where((c) => !c.isRetired)
           .where((c) => c.matches(query))
           .toList(),
     );

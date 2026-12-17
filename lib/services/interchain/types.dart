@@ -80,6 +80,7 @@ class ChainInfo {
     required this.coinMinimalDenom,
     this.network = 'mainnet',
     this.rest,
+    this.restFallbacks = const [],
     this.features,
   });
 
@@ -93,6 +94,9 @@ class ChainInfo {
 
   /// REST base URL, or null when the chain has none configured.
   final String? rest;
+
+  /// Other live REST base URLs, tried in order after [rest] fails.
+  final List<String> restFallbacks;
 
   /// Registry `features`, e.g. `['cosmwasm']`.
   ///

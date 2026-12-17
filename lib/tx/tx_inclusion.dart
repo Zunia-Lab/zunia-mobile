@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:zunia_mobile/chains/chain_catalog.dart';
+import 'package:zunia_mobile/services/chain_client.dart';
 import 'package:zunia_mobile/services/chain_reader.dart';
 import 'package:zunia_mobile/services/interchain/lcd.dart';
 import 'package:zunia_mobile/tx/tx_engine.dart';
@@ -50,11 +51,11 @@ Future<Inclusion> waitForInclusion(
   Duration every = const Duration(milliseconds: 2500),
   @visibleForTesting LcdFetch? fetch,
 }) async {
-  final rest = chain.rest?.trim().replaceAll(RegExp(r'/+$'), '');
-  if (rest == null || rest.isEmpty) return const NotYetSeen();
+  final bases = ChainClient.restBases(chain);
+  if (bases.isEmpty) return const NotYetSeen();
   final client = HttpLcdClient(
     chainId: chain.chainId,
-    endpoints: [rest],
+    endpoints: bases,
     retries: 0,
     timeout: const Duration(seconds: 8),
     fetch: fetch,
