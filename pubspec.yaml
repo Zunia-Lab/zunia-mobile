@@ -1,7 +1,7 @@
 name: zunia_mobile
 description: Zunia multi-chain Cosmos wallet for iOS and Android
 publish_to: "none"
-version: 0.1.6+10
+version: 0.1.7+11
 
 environment:
   sdk: ^3.11.5
