@@ -39,8 +39,8 @@ void main() {
     await request.response.close();
   }
 
-  ChainEntry chain(String rest, List<String> fallbacks, {String? status}) => ChainEntry(
-        chainId: 'failover-${rest.hashCode}',
+  ChainEntry chain(String rest, List<String> fallbacks, {String? status, String? id}) => ChainEntry(
+        chainId: id ?? 'failover-${rest.hashCode}',
         chainName: 'Failover',
         bech32Prefix: 'test',
         coinType: 118,
@@ -134,6 +134,38 @@ void main() {
     await client.balance(entry, address);
     expect(ChainClient.restBases(entry), [url(1), url(0)]);
     expect(ChainClient.restBases(chain(url(0), [], status: 'killed')), isEmpty);
+  });
+
+  test("a base two chains list is read as is, never from the other chain's nodes", () async {
+    await start((r) => status(503, r), 0);
+    await start(okBank, 1);
+    await start(okBank, 2);
+    final a = chain(url(0), [url(1)], id: 'shared-a');
+    final b = chain(url(0), [url(2)], id: 'shared-b');
+    expect(await client.balance(b, address), isA<BalanceLoaded>());
+
+    final before = [...hits];
+    expect(await client.balance(a, address), isA<BalanceUnavailable>());
+    expect(hits[1], before[1], reason: 'the shared base does not fail over');
+    expect(hits[2], before[2], reason: "the other chain's node is never asked");
+    expect(ChainClient.restBases(b).first, url(2), reason: 'b keeps the node that answered for it');
+  });
+
+  test("a dApp chain on a built-in chain's endpoint does not change how that chain fails over", () async {
+    await start((r) => status(503, r), 0);
+    await start(okBank, 1);
+    await client.balance(chain(url(0), [], id: 'dapp-copy'), address);
+    expect(await client.balance(chain(url(0), [url(1)], id: 'built-in'), address), isA<BalanceLoaded>());
+  });
+
+  test('the longest listed base names the chain', () async {
+    await start((r) => status(503, r), 0);
+    await start(okBank, 1);
+    await start(okBank, 2);
+    ChainClient.restBases(chain(url(0), [url(1)], id: 'host'));
+    expect(await client.balance(chain('${url(0)}/path', [url(2)], id: 'path'), address), isA<BalanceLoaded>());
+    expect(hits[1], 0, reason: "the host chain's node is not asked");
+    expect(hits[2], greaterThan(0));
   });
 
   test('catalog rows carry fallbacks and status', () {
