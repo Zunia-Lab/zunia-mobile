@@ -1,12 +1,18 @@
 /// The prompts a dApp request opens, shared by the in-app browser, Zunia
 /// Connect and WalletConnect, so a request reads the same whichever way it
 /// arrived (extension 0.1.5's ApproveScreen):
-/// - a header with the kind of request, what approving does and a countdown;
-/// - the action in the kernel's words: one headline for a single send, else
-///   "Approve N messages", unknown messages in red;
-/// - warnings (lookalike site, first-time recipient, undecoded message),
-///   the account and every fee coin, a fee tier picker when the site allows it;
-/// - "Transaction details" and "Raw transaction" folded, the latter whole;
+/// - a header with the kind of request, a countdown and, except for a
+///   transaction, what approving does;
+/// - the action in the kernel's words: one headline for a single send, the
+///   recipient cut to its ends, else "Approve N messages", one line each,
+///   unknown ones in red, each opening on a tap;
+/// - warnings one amber line each (lookalike site, first-time recipient,
+///   undecoded message), opening in full on a tap; what stops a signature
+///   (a suspicious site, blind signing, expiry) stays a callout;
+/// - one card with the network, the fee and the account; the fee's speed
+///   opens from its row when the site allows another fee;
+/// - "Transaction details" (full addresses, coins, type, gas, memo, what
+///   approving does) and "Raw transaction" folded, the latter whole;
 /// - Reject and the action at the bottom, in reach of a thumb.
 ///
 /// On iPhone the prompt is a page sheet; on Android a Material bottom sheet.
@@ -248,6 +254,7 @@ class _ReviewSheet extends StatefulWidget {
 
 class _ReviewSheetState extends State<_ReviewSheet> {
   FeeTier? _tier;
+  bool _feeOpen = false;
   bool _busy = false;
   bool _expired = false;
   String? _error;
@@ -417,17 +424,8 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     );
   }
 
-  Widget _accountCard(BuildContext context, {List<(String, String)> extra = const [], bool fees = false}) {
+  Widget _accountCard(BuildContext context, {List<(String, String)> extra = const []}) {
     final s = ZuniaSemanticsExt.of(context);
-    final review = data.review;
-    final choice = data.feeChoice;
-    // A picked tier is named in the fee coin's own words, which the choice carries.
-    final feeRows = [
-      for (final (label, value) in review?.fees ?? const <(String, String)>[])
-        label == 'Fee' && choice != null
-            ? ('Fee', '${formatBaseUnitsExact(choice.amountFor(_tier), decimals: choice.decimals)} ${choice.symbol}')
-            : (label, value),
-    ];
     return ReviewCard(
       children: [
         Column(
@@ -451,27 +449,6 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           ],
         ),
         for (final (label, value) in [...extra, ...data.rows]) ReviewRow(label: label, value: value),
-        if (fees)
-          for (final (label, value) in feeRows) ReviewRow(label: label, value: value),
-        if (fees && choice != null)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ZuniaSegmented<String>(
-                options: {
-                  'site': 'Site',
-                  for (final tier in FeeTier.values) tier.name: tier.label,
-                },
-                value: _tier?.name ?? 'site',
-                onChanged: (value) => setState(() => _tier = FeeTier.parse(value)),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _tier?.hint ?? kSiteFeeHint,
-                style: zuniaSans(fontSize: 11.5, color: s.fgDim, height: 1.35),
-              ),
-            ],
-          ),
       ],
     );
   }
@@ -627,39 +604,191 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     ];
   }
 
+  /// The fee of a transaction. When the site lets Zunia pick the fee, a tap
+  /// opens the speeds under the row; otherwise it is a plain row.
+  Widget _feeRow(BuildContext context, String value) {
+    final s = ZuniaSemanticsExt.of(context);
+    final choice = data.feeChoice;
+    if (choice == null) return ReviewRow(label: 'Fee', value: value);
+    final pick = _tier?.label ?? 'Set by the site';
+    void toggle() {
+      ZuniaHaptics.selection();
+      setState(() => _feeOpen = !_feeOpen);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          button: true,
+          expanded: _feeOpen,
+          label: 'Fee $value, $pick. Change the fee speed',
+          onTap: toggle,
+          excludeSemantics: true,
+          child: InkWell(
+            onTap: toggle,
+            borderRadius: BorderRadius.circular(8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 72, maxWidth: 120),
+                  child: Text('Fee', style: zuniaSans(fontSize: 12.5, color: s.fgMuted, height: 1.35)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        value,
+                        textAlign: TextAlign.end,
+                        style: zuniaSans(
+                          fontSize: 13,
+                          color: s.fg,
+                          height: 1.35,
+                          tabular: const FontFeature.tabularFigures(),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        pick,
+                        textAlign: TextAlign.end,
+                        style: zuniaSans(fontSize: 11, color: s.accent, height: 1.35),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _feeOpen ? 0.5 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Icon(Icons.expand_more_rounded, size: 18, color: s.fgDim),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _feeOpen
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ZuniaSegmented<String>(
+                        options: {
+                          'site': 'Site',
+                          for (final tier in FeeTier.values) tier.name: tier.label,
+                        },
+                        value: _tier?.name ?? 'site',
+                        onChanged: (value) => setState(() => _tier = FeeTier.parse(value)),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _tier?.hint ?? kSiteFeeHint,
+                        style: zuniaSans(fontSize: 11.5, color: s.fgDim, height: 1.35),
+                      ),
+                    ],
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
+    );
+  }
+
+  /// What a signature costs and who signs, in one card: the network, the fee
+  /// (as picked) and the account, its address cut to its ends.
+  Widget _essentialsCard(BuildContext context) {
+    final review = data.review!;
+    final choice = data.feeChoice;
+    final siteFee = [
+      for (final (label, value) in review.fees)
+        if (label == 'Fee') value,
+    ];
+    // A picked tier is named in the fee coin's own words, which the choice carries.
+    final fee = choice != null
+        ? '${formatBaseUnitsExact(choice.amountFor(_tier), decimals: choice.decimals)} ${choice.symbol}'
+        : (siteFee.isEmpty ? 'Not specified' : siteFee.first);
+    return ReviewCard(
+      children: [
+        if (data.chainIds.isNotEmpty) ReviewRow(label: 'Network', value: _chainName(data.chainIds.first)),
+        _feeRow(context, fee),
+        ReviewRow(
+          label: 'Account',
+          value: data.accountName ?? 'Wallet',
+          note: data.signer == null ? null : _short(data.signer!, left: 12, right: 8),
+          noteMono: true,
+          noteSemanticsLabel: data.signer,
+        ),
+        for (final (label, value) in data.rows) ReviewRow(label: label, value: value),
+      ],
+    );
+  }
+
+  /// [children] with the same gap between each.
+  static List<Widget> _spaced(List<Widget> children) => [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          children[i],
+        ],
+      ];
+
   List<Widget> _transactionBody(BuildContext context, bool local, List<String> warnings) {
     final s = ZuniaSemanticsExt.of(context);
     final review = data.review!;
     final messages = review.messages;
     final single = messages.length == 1 && !messages.single.unknown ? messages.single : null;
     final split = single == null ? null : _splitRecipient(single.summary);
-
-    Widget resolvedLines(int index, double size) {
-      final lines = index < review.resolved.length ? review.resolved[index] : const <String>[];
-      if (lines.isEmpty) return const SizedBox.shrink();
-      return Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Text(lines.join('\n'), style: zuniaSans(fontSize: size, color: s.fgMuted, height: 1.4)),
-      );
-    }
+    final recipient = split?.address;
+    final memo = (review.memo ?? '').isNotEmpty ? review.memo! : null;
+    List<String> resolvedOf(int index) =>
+        index < review.resolved.length ? review.resolved[index] : const <String>[];
+    final coins = single == null ? const <String>[] : resolvedOf(0);
+    final gas = [
+      for (final row in review.fees)
+        if (row.$1 != 'Fee') row,
+    ];
 
     return [
       if (data.site.name != null) ...[_SiteHeader(site: data.site), const SizedBox(height: 12)],
+      // What the origin check found (Zunia Connect), as on the other prompts.
+      for (final extra in data.extras) ...[extra, const SizedBox(height: 12)],
       if (split != null) ...[
         Text(
           split.lead,
           style: zuniaSans(fontSize: 21, fontWeight: FontWeight.w500, letterSpacing: -0.5, height: 1.2, color: s.fg),
         ),
-        resolvedLines(0, 13),
-        if (split.address != null) ...[
-          const SizedBox(height: 8),
+        // The amount in words on one line; where the coin comes from is in
+        // the details, whole.
+        for (final line in coins)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              line,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              softWrap: false,
+              style: zuniaSans(fontSize: 13, color: s.fgMuted, height: 1.4),
+            ),
+          ),
+        if (recipient != null) ...[
+          const SizedBox(height: 6),
           Text.rich(
             TextSpan(
               children: [
                 TextSpan(text: 'to ', style: zuniaSans(fontSize: 13.5, color: s.fgMuted)),
-                TextSpan(text: split.address, style: zuniaMono(fontSize: 12.5, color: s.fg, height: 1.45)),
+                TextSpan(
+                  text: _short(recipient, left: 14, right: 8),
+                  style: zuniaMono(fontSize: 12.5, color: s.fg, height: 1.45),
+                ),
               ],
             ),
+            semanticsLabel: 'to $recipient',
           ),
         ],
       ] else ...[
@@ -671,33 +800,30 @@ class _ReviewSheetState extends State<_ReviewSheet> {
         ),
         const SizedBox(height: 10),
         for (var i = 0; i < messages.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
-          _MessageTile(index: i, message: messages[i], resolved: resolvedLines(i, 12)),
+          if (i > 0) const SizedBox(height: 6),
+          _MessageTile(index: i, message: messages[i], resolved: resolvedOf(i)),
         ],
       ],
       if (local) _localNote(context),
       if (warnings.isNotEmpty) ...[const SizedBox(height: 12), ReviewWarnings(warnings: warnings)],
-      const SizedBox(height: 14),
-      _accountCard(
-        context,
-        fees: true,
-        extra: [if (data.chainIds.isNotEmpty) ('Network', _chainName(data.chainIds.first))],
-      ),
+      const SizedBox(height: 12),
+      _essentialsCard(context),
       const SizedBox(height: 12),
       ReviewDisclosure(
         title: 'Transaction details',
-        hint: (review.memo ?? '').isNotEmpty ? 'account, memo' : 'account',
+        hint: memo != null ? 'addresses, memo' : 'addresses',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+          children: _spaced([
+            if (recipient != null) ReviewRow(label: 'To', value: recipient, mono: true),
+            if (coins.isNotEmpty) ReviewRow(label: 'Coin', value: coins.join('\n')),
+            if (single != null && single.type.isNotEmpty) ReviewRow(label: 'Message', value: single.type, mono: true),
             if (data.signer != null) ReviewRow(label: 'Signs with', value: data.signer!, mono: true),
-            const SizedBox(height: 8),
             ReviewRow(label: 'Chain', value: review.chainId, mono: true),
-            if ((review.memo ?? '').isNotEmpty) ...[
-              const SizedBox(height: 8),
-              ReviewRow(label: 'Memo', value: review.memo!),
-            ],
-          ],
+            for (final (label, value) in gas) ReviewRow(label: label, value: value),
+            if (memo != null) ReviewRow(label: 'Memo', value: memo),
+            ReviewNote(data.effect),
+          ]),
         ),
       ),
       if (data.rawJson != null) ...[
@@ -812,7 +938,9 @@ class _Header extends StatelessWidget {
               ],
             ),
           ],
-          if (data.kind != ReviewKind.connect && data.kind != ReviewKind.addChain) ...[
+          if (data.kind != ReviewKind.connect &&
+              data.kind != ReviewKind.addChain &&
+              data.kind != ReviewKind.transaction) ...[
             const SizedBox(height: 8),
             Text(data.effect, style: zuniaSans(fontSize: 12, height: 1.45, color: s.fgDim)),
           ],
@@ -822,60 +950,99 @@ class _Header extends StatelessWidget {
   }
 }
 
-class _MessageTile extends StatelessWidget {
+/// One message of several: its sentence on one line, unknown ones in red. A
+/// tap opens the whole sentence, the coins it moves and its type.
+class _MessageTile extends StatefulWidget {
   const _MessageTile({required this.index, required this.message, required this.resolved});
 
   final int index;
   final ReviewMessage message;
-  final Widget resolved;
+  final List<String> resolved;
+
+  @override
+  State<_MessageTile> createState() => _MessageTileState();
+}
+
+class _MessageTileState extends State<_MessageTile> {
+  bool _open = false;
 
   @override
   Widget build(BuildContext context) {
     final s = ZuniaSemanticsExt.of(context);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        color: message.unknown ? s.dangerFill : s.glass,
-        border: Border.all(color: message.unknown ? s.dangerLine : s.line),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 20,
-            height: 20,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: s.line)),
-            child: Text('${index + 1}', style: zuniaMono(fontSize: 10, color: s.fgDim)),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
+    final message = widget.message;
+    final unknown = message.unknown;
+    return Semantics(
+      button: true,
+      expanded: _open,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () {
+            ZuniaHaptics.selection();
+            setState(() => _open = !_open);
+          },
+          child: Ink(
+            padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              color: unknown ? s.dangerFill : s.glass,
+              border: Border.all(color: unknown ? s.dangerLine : s.line),
+            ),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  message.summary,
-                  style: zuniaSans(
-                    fontSize: 13.5,
-                    height: 1.4,
-                    color: message.unknown ? s.dangerFg : s.fg,
+                Container(
+                  width: 20,
+                  height: 20,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: s.line)),
+                  child: Text('${widget.index + 1}', style: zuniaMono(fontSize: 10, color: s.fgDim)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          message.summary,
+                          maxLines: _open ? null : 1,
+                          overflow: _open ? null : TextOverflow.ellipsis,
+                          softWrap: _open,
+                          style: zuniaSans(fontSize: 13.5, height: 1.4, color: unknown ? s.dangerFg : s.fg),
+                        ),
+                        if (_open) ...[
+                          for (final line in widget.resolved)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(line, style: zuniaSans(fontSize: 12, color: s.fgMuted, height: 1.4)),
+                            ),
+                          if (message.type.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              message.type,
+                              style: zuniaMono(fontSize: 10, color: unknown ? s.danger : s.fgDim),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-                resolved,
-                if (message.type.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    message.type,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: zuniaMono(fontSize: 10, color: message.unknown ? s.danger : s.fgDim),
-                  ),
-                ],
+                const SizedBox(width: 6),
+                AnimatedRotation(
+                  turns: _open ? 0.5 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Icon(Icons.expand_more_rounded, size: 18, color: unknown ? s.danger : s.fgDim),
+                ),
               ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

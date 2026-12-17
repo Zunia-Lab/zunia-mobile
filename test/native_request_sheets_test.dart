@@ -323,6 +323,11 @@ void main() {
         expect(find.text('Send 1234 uatom'), findsOneWidget);
         expect(find.text('= 0.001234 ATOM · native on Cosmos Hub · verified by registry'), findsOneWidget);
         expect(find.text('0.005 ATOM'), findsOneWidget);
+        // The tier picker opens from the fee row.
+        expect(find.text('HIGH'), findsNothing);
+        await tester.ensureVisible(find.text('Fee'));
+        await tester.tap(find.text('Fee'));
+        await tester.pumpAndSettle();
         // iOS spells the segments as written, Android in capitals.
         final high = find.text(platform == TargetPlatform.iOS ? 'High' : 'HIGH');
         await tester.ensureVisible(high);
