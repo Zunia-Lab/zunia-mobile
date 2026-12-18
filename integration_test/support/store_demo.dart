@@ -225,8 +225,9 @@ class StoreDemo {
           final moniker = '${(row['description'] as Map?)?['moniker'] ?? ''}';
           if (moniker.isEmpty ||
               _avoid.hasMatch(moniker) ||
-              row['jailed'] == true)
+              row['jailed'] == true) {
             continue;
+          }
           final rate =
               double.tryParse(
                 '${(row['commission'] as Map?)?['commission_rates']?['rate'] ?? '1'}',
@@ -509,8 +510,9 @@ class _DemoClient implements HttpClient {
   ) async {
     if (method == 'GET') {
       final answer = await _demo.answer(url, _side);
-      if (answer != null)
+      if (answer != null) {
         return _FakeRequest(method, url, answer.status, answer.body);
+      }
     }
     return pass();
   }
