@@ -15,15 +15,15 @@ jobs:
   analyze-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: zunia-mobile
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Zunia-Lab/zunia-ui
           ref: ${{ vars.ZUNIA_UI_REF || 'main' }}
           path: zunia-ui
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Zunia-Lab/zunia-core
           ref: ${{ vars.ZUNIA_CORE_REF || 'main' }}
