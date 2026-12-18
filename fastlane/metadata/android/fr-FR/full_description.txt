@@ -3,7 +3,7 @@ Zunia est un portefeuille en auto-conservation pour l'écosystème Cosmos. Vos c
 L'application est pour l'instant en anglais.
 
 Un portefeuille pour les réseaux Cosmos
-• Plus de 220 réseaux Cosmos (mainnet) dans le catalogue intégré. Safrochain, Cosmos Hub et Osmosis sont activés au départ. Activez les autres, ou ajoutez un réseau à la main.
+• Un catalogue intégré de réseaux Cosmos (mainnet). Safrochain, Cosmos Hub et Osmosis sont activés au départ. Activez les autres, ou ajoutez un réseau à la main.
 • Tous vos réseaux activés dans un seul portefeuille, avec des prix indicatifs en USD, EUR, GBP, JPY ou CHF.
 • Masquez les montants d'un geste.
 • Plusieurs comptes, chacun avec sa propre phrase de récupération, déverrouillés par un seul mot de passe.
@@ -39,7 +39,7 @@ Garder le portefeuille verrouillé
 
 Rester informé
 • L'activité de vos réseaux, avec le détail de chaque transaction.
-• Des notifications pour les jetons reçus, les récompenses à réclamer, les fins de déblocage et les propositions. Zunia les émet lui-même quand l'app est ouverte et déverrouillée, sans serveur de push.
+• Des notifications pour les jetons reçus, les récompenses à réclamer, les fins de déblocage et les propositions. Zunia les émet lui-même quand l'app est ouverte et déverrouillée. Avec les notifications de l'appareil activées, le serveur de Zunia prévient aussi votre téléphone quand l'une de vos adresses bouge, app fermée. Il reçoit vos adresses et un jeton de push, jamais les montants.
 • Consultez et envoyez vos NFT.
 
 Frais

@@ -1,7 +1,7 @@
 Zunia is a self-custody wallet for the Cosmos ecosystem. Your keys are created or restored on this iPhone, sealed with your password and kept here. There is no Zunia account and no sign-up. Zunia never holds your funds and cannot recover a lost recovery phrase.
 
 One wallet for Cosmos networks
-• More than 220 Cosmos mainnet networks in the built-in catalog. Safrochain, Cosmos Hub and Osmosis are on at setup. Turn on the others you use, or add a network by hand.
+• A built-in catalog of Cosmos mainnet networks. Safrochain, Cosmos Hub and Osmosis are on at setup. Turn on the others you use, or add a network by hand.
 • One portfolio for every network you turn on, with indicative prices in USD, EUR, GBP, JPY or CHF.
 • Hide amounts with one tap.
 • Several accounts, each with its own recovery phrase, all unlocked by one password.
@@ -37,7 +37,7 @@ Keep it locked
 
 Stay informed
 • Activity for your networks, with the details of each transaction.
-• Notifications for tokens arriving, rewards to claim, unbonding and proposals. Zunia raises them itself while it is open and unlocked. No push server is involved.
+• Notifications for tokens arriving, rewards to claim, unbonding and proposals. Zunia raises them itself while it is open and unlocked. With Device notifications on, Zunia's server also tells your phone when one of your addresses moves while the app is closed. It gets your addresses and a push token, never amounts.
 • See and send your NFTs.
 
 Fees
