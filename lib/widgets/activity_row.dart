@@ -11,8 +11,72 @@ ZuniaActivityKind zuniaActivityKind(ActivityKind kind) => switch (kind) {
       ActivityKind.staking => ZuniaActivityKind.staking,
       ActivityKind.claim => ZuniaActivityKind.claim,
       ActivityKind.governance => ZuniaActivityKind.governance,
+      ActivityKind.contract => ZuniaActivityKind.contract,
       ActivityKind.other => ZuniaActivityKind.other,
     };
+
+ZuniaActivityKind _kindOfTone(ZuniaActivityTone tone) => switch (tone) {
+      ZuniaActivityTone.send => ZuniaActivityKind.sent,
+      ZuniaActivityTone.receive => ZuniaActivityKind.received,
+      ZuniaActivityTone.ibc => ZuniaActivityKind.ibc,
+      ZuniaActivityTone.swap => ZuniaActivityKind.swap,
+      ZuniaActivityTone.stake => ZuniaActivityKind.staking,
+      ZuniaActivityTone.claim => ZuniaActivityKind.claim,
+      ZuniaActivityTone.vote => ZuniaActivityKind.governance,
+      ZuniaActivityTone.muted || ZuniaActivityTone.danger => ZuniaActivityKind.other,
+    };
+
+/// The round badge at the start of a history row or a transaction detail: the
+/// kind's icon, or for a message the kind does not describe (`other`) the icon
+/// of its type, so a client update and a grant do not share a blank circle.
+class ActivityBadge extends StatelessWidget {
+  const ActivityBadge({
+    super.key,
+    required this.kind,
+    required this.success,
+    this.messageType,
+    this.size = 36,
+    this.iconSize = 16,
+    this.borderWidth = 1,
+    this.glow = 0,
+  });
+
+  final ActivityKind kind;
+  final bool success;
+
+  /// Short protobuf name, e.g. `MsgUpdateClient`.
+  final String? messageType;
+  final double size;
+  final double iconSize;
+  final double borderWidth;
+
+  /// Opacity of the halo behind the badge; 0 draws none.
+  final double glow;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = zuniaActivityPresentation(context, kind: zuniaActivityKind(kind), success: success);
+    final glyph = success && base.kind == ZuniaActivityKind.other ? zuniaMessageActivityGlyph(messageType) : null;
+    final presentation = glyph == null
+        ? base
+        : zuniaActivityPresentation(context, kind: _kindOfTone(glyph.tone));
+    final iconName = glyph?.iconName ?? base.iconName;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: presentation.border, width: borderWidth),
+        color: presentation.bg,
+        boxShadow: glow > 0
+            ? [BoxShadow(color: presentation.fg.withValues(alpha: glow), blurRadius: 24)]
+            : null,
+      ),
+      child: ZuniaActivityIcon(iconName, size: iconSize, color: presentation.fg),
+    );
+  }
+}
 
 /// `14:05`, local time.
 String clockLabel(DateTime when) {
@@ -47,7 +111,6 @@ class ActivityRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = ZuniaSemanticsExt.of(context);
     final kind = zuniaActivityKind(item.kind);
-    final presentation = zuniaActivityPresentation(context, kind: kind, success: item.success);
     final amount = activityAmountText(item, hidden: hidden);
     final color = zuniaActivityAmountColor(context, kind: kind, success: item.success, amount: amount);
     final chain = ChainCatalog.isLoaded ? ChainCatalog.instance.find(item.chainId) : null;
@@ -72,20 +135,7 @@ class ActivityRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Row(
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: presentation.border),
-                  color: presentation.bg,
-                ),
-                child: Text(
-                  presentation.icon,
-                  style: TextStyle(color: presentation.fg, fontSize: 15, height: 1, fontWeight: FontWeight.w600),
-                ),
-              ),
+              ActivityBadge(kind: item.kind, success: item.success, messageType: item.messageType),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

@@ -18,6 +18,7 @@ import 'package:zunia_mobile/chains/chain_catalog.dart';
 
 Map<String, String> _explorers = const {};
 Map<String, String> _treasuries = const {};
+List<String> _xcsContracts = const [];
 Map<String, String>? _validTreasuries;
 bool _loaded = false;
 
@@ -31,6 +32,7 @@ Future<void> loadBundledLinks() async {
     setBundledLinks(
       explorers: _stringMap(interchain is Map ? interchain['explorerTxUrls'] : null),
       treasuries: _stringMap(fees is Map ? fees['recipients'] : null),
+      xcsContracts: _stringList(interchain is Map ? interchain['xcsContractCandidates'] : null),
     );
   } on Object {
     _loaded = true;
@@ -44,16 +46,29 @@ Map<String, String> _stringMap(Object? raw) => raw is Map
       }
     : const {};
 
+List<String> _stringList(Object? raw) => raw is List
+    ? [
+        for (final value in raw)
+          if (value is String && value.isNotEmpty) value,
+      ]
+    : const [];
+
 @visibleForTesting
 void setBundledLinks({
   Map<String, String> explorers = const {},
   Map<String, String> treasuries = const {},
+  List<String> xcsContracts = const [],
 }) {
   _explorers = explorers;
   _treasuries = treasuries;
+  _xcsContracts = xcsContracts;
   _validTreasuries = null;
   _loaded = true;
 }
+
+/// The Osmosis crosschain-swaps contracts this release knows
+/// (`xcsContractCandidates`), so history can name a payout from one.
+List<String> get bundledXcsContracts => _xcsContracts;
 
 /// Explorer URL for a hash, or null when no explorer is known for the chain.
 String? explorerTxUrl(String chainId, String txHash) {

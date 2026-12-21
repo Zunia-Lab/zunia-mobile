@@ -69,8 +69,19 @@ class TxDetailScreen extends ConsumerWidget {
     final success = info?.success ?? item.success;
     final url = explorerTxUrl(item.chainId, item.hash);
     final amount = activityAmountText(item, variant: TokenAmountVariant.confirm, hidden: hidden);
-    final kind = zuniaActivityKind(item.kind);
-    final presentation = zuniaActivityPresentation(context, kind: kind, success: success);
+    // The row's own reading of the transaction (describeTx), so a payout
+    // someone else signed reads as the payout here too, not as their call.
+    final headline = info?.headline;
+    final described = headline?.described;
+    final activityKind = described?.kind ?? item.kind;
+    final kind = zuniaActivityKind(activityKind);
+    final title = described?.title ?? item.title;
+    final from = described?.from ?? item.from;
+    final to = described?.to ?? item.to;
+    final contract = headline != null ? described?.contract : item.contract;
+    final eyebrow = activityKind == ActivityKind.contract
+        ? (title.startsWith('Receive') ? 'Contract payout' : 'Contract')
+        : null;
     final when = info?.timestamp ?? item.timestamp;
 
     final statusLabel = !success ? 'Failed' : (info == null ? 'Confirmed' : 'Success');
@@ -103,29 +114,22 @@ class TxDetailScreen extends ConsumerWidget {
                   ),
                   child: Column(
                     children: [
-                      Container(
-                        width: 64,
-                        height: 64,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: presentation.bg,
-                          border: Border.all(color: presentation.border, width: 1.5),
-                          boxShadow: [
-                            BoxShadow(
-                              color: presentation.fg.withValues(alpha: 0.25 * s.bloom),
-                              blurRadius: 24,
-                            ),
-                          ],
-                        ),
-                        child: Text(
-                          presentation.icon,
-                          style: TextStyle(color: presentation.fg, fontSize: 26, fontWeight: FontWeight.w600),
-                        ),
+                      ActivityBadge(
+                        kind: activityKind,
+                        success: success,
+                        messageType: headline?.messageType ?? item.messageType,
+                        size: 64,
+                        iconSize: 28,
+                        borderWidth: 1.5,
+                        glow: 0.25 * s.bloom,
                       ),
                       const SizedBox(height: 14),
+                      if (eyebrow != null) ...[
+                        Text(eyebrow, style: zuniaMono(fontSize: 10.5, letterSpacing: 1.1, color: s.fgDim)),
+                        const SizedBox(height: 4),
+                      ],
                       Text(
-                        item.title,
+                        title,
                         textAlign: TextAlign.center,
                         style: zuniaSans(fontSize: 17, fontWeight: FontWeight.w500, color: s.fgMuted),
                       ),
@@ -204,8 +208,8 @@ class TxDetailScreen extends ConsumerWidget {
                   const SizedBox(height: 12),
                 ],
                 // Who sent to whom, one tap to copy each side.
-                if ((item.from ?? '').isNotEmpty || (item.to ?? '').isNotEmpty) ...[
-                  _inset(_Parties(from: item.from, to: item.to)),
+                if ((from ?? '').isNotEmpty || (to ?? '').isNotEmpty) ...[
+                  _inset(_Parties(from: from, to: to, contract: contract)),
                   const SizedBox(height: 14),
                 ],
                 ZuniaListSection(
@@ -218,6 +222,14 @@ class TxDetailScreen extends ConsumerWidget {
                       trailing: Icon(Icons.copy_rounded, size: 18, color: s.fgMuted),
                       onTap: () => copyWithFeedback(context, item.hash, 'Transaction hash'),
                     ),
+                    if (contract != null && contract.isNotEmpty)
+                      ZuniaListTile(
+                        title: contract == from ? 'Paid by a contract' : 'Contract call',
+                        leading: Icons.code_rounded,
+                        subtitle: truncateAddress(contract, left: 12, right: 10),
+                        trailing: Icon(Icons.copy_rounded, size: 18, color: s.fgMuted),
+                        onTap: () => copyWithFeedback(context, contract, 'Contract address'),
+                      ),
                     if (info?.height != null)
                       ZuniaListTile(title: 'Block', leading: Icons.view_in_ar_outlined, value: info!.height),
                     if (info != null)
@@ -454,10 +466,13 @@ class _Chip extends StatelessWidget {
 
 /// From and To, each a tappable block that copies the address.
 class _Parties extends StatelessWidget {
-  const _Parties({this.from, this.to});
+  const _Parties({this.from, this.to, this.contract});
 
   final String? from;
   final String? to;
+
+  /// A side that is this contract is labelled so, not as a person.
+  final String? contract;
 
   @override
   Widget build(BuildContext context) {
@@ -489,12 +504,12 @@ class _Parties extends StatelessWidget {
 
     return Row(
       children: [
-        side('FROM', from),
+        side(contract != null && from == contract ? 'CONTRACT' : 'FROM', from),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Icon(Icons.arrow_forward_rounded, size: 18, color: s.fgMuted),
         ),
-        side('TO', to),
+        side(contract != null && to == contract ? 'CONTRACT' : 'TO', to),
       ],
     );
   }

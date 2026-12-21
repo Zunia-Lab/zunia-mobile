@@ -199,6 +199,30 @@ void main() {
       expect(detail.swap, isTrue);
       expect(detail.zuniaFees, hasLength(1));
       expect(detail.zuniaFees.single.amount, '-315000');
+      // The output is spelled `uatom`, which nothing lists on Osmosis, so it is not named.
+      expect([for (final m in detail.messages) (m.described.kind, m.described.title)], [
+        (ActivityKind.swap, 'Swap OSMO'),
+        (ActivityKind.sent, 'Zunia fee'),
+      ]);
+    });
+
+    test('a transfer whose memo swaps reads as a swap beside its fee', () {
+      final hubSwap = <String, Object?>{
+        '@type': '/ibc.applications.transfer.v1.MsgTransfer',
+        'source_channel': 'channel-141',
+        'sender': hubSender,
+        'receiver': xcs,
+        'token': {'denom': 'uatom', 'amount': '1000000'},
+        'memo': jsonEncode({
+          'wasm': {
+            'contract': xcs,
+            'msg': {'osmosis_swap': <String, Object?>{}},
+          },
+        }),
+      };
+      final described = describeMessage(hubSwap, hubSender, 'cosmoshub-4', swapTx: true);
+      expect(described.kind, ActivityKind.swap);
+      expect(described.title, 'Swap ATOM');
     });
   });
 
