@@ -84,13 +84,16 @@ String clockLabel(DateTime when) {
   return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
 }
 
-final RegExp _addressWord = RegExp(r'\b[a-z][a-z0-9]*1[02-9ac-hj-np-z]{20,}\b');
+/// A bech32 address. Prefixes may contain `_` (`addr_safro`).
+final RegExp _addressWord = RegExp(r'\b[a-z][a-z0-9_]*1[02-9ac-hj-np-z]{20,}\b');
 
 /// A subtitle with long addresses shortened, so the time after it stays.
-String shortSubtitle(String text) => text.replaceAllMapped(
-      _addressWord,
-      (m) => truncateAddress(m[0]!, left: 10, right: 6),
-    );
+/// A long prefix keeps four characters after its `1`.
+String shortSubtitle(String text) => text.replaceAllMapped(_addressWord, (m) {
+      final address = m[0]!;
+      final left = address.lastIndexOf('1') + 5;
+      return truncateAddress(address, left: left < 10 ? 10 : left, right: 6);
+    });
 
 /// One history row: what happened, where and when, and what moved.
 class ActivityRow extends StatelessWidget {

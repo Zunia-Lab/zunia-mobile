@@ -532,9 +532,38 @@ final activityProvider =
   final address = _addressFor(ref, chainId);
   if (chain == null || address == null) return const [];
   await loadBundledLinks();
-  return ref
-      .watch(chainClientProvider)
-      .activity(chain, address, limit: 25, feeRecipients: swapFeeRecipients);
+  return ref.watch(chainClientProvider).activity(
+        chain,
+        address,
+        limit: 25,
+        feeRecipients: swapFeeRecipients,
+        nameVouchers: ref.watch(voucherNamerProvider(chainId)),
+      );
+});
+
+/// Traces the vouchers a history mentions but nothing names, as the balance
+/// reader traces held ones (one bounded lookup each, a miss remembered), and
+/// says whether one was named.
+typedef VoucherNamer = Future<bool> Function(List<String> vouchers);
+
+final voucherNamerProvider = Provider.family<VoucherNamer, String>((ref, chainId) {
+  final resolver = ref.watch(denomResolverProvider);
+  return (vouchers) async {
+    try {
+      final named = await identifyHeld(chainId, vouchers, lookup: (chainId, denom) async {
+        final resolved = await resolver.resolve(chainId, denom);
+        return (
+          baseDenom: resolved.baseDenom,
+          path: resolved.path,
+          originChainId: resolved.originChainId,
+          hopChainIds: resolved.hopChainIds,
+        );
+      }).timeout(const Duration(seconds: 20), onTimeout: () => const {});
+      return vouchers.any((denom) => (named[denom]?.provenance ?? TokenProvenance.unknown) != TokenProvenance.unknown);
+    } on Object {
+      return false;
+    }
+  };
 });
 
 /// History reads at once across chains.
@@ -572,7 +601,13 @@ final activityFetcherProvider = Provider<ActivityFetcher>((ref) {
   final client = ref.watch(chainClientProvider);
   return (chain, address) async {
     await loadBundledLinks();
-    return client.activity(chain, address, limit: activityPerChain, feeRecipients: swapFeeRecipients);
+    return client.activity(
+      chain,
+      address,
+      limit: activityPerChain,
+      feeRecipients: swapFeeRecipients,
+      nameVouchers: ref.read(voucherNamerProvider(chain.chainId)),
+    );
   };
 });
 
