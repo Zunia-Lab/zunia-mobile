@@ -9,18 +9,39 @@
 ///
 /// Inside a swap transaction a bank send to the Zunia treasury configured for
 /// that chain (`assets/data/swap-fee.json`) is Zunia's fee and reads so.
+///
+/// Messages say what the signer asked for, the transaction's events say what
+/// happened (`tx_events.dart`), and the row uses both: the account's own
+/// contract calls, swaps through Skip, liquidity moves, reward claims, and a
+/// payout another account's transaction made to this one (a keeper, a relayer)
+/// read as what reached the account. Another account's action name is never
+/// quoted.
 library;
 
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:zunia_mobile/activity/contract_calls.dart';
+import 'package:zunia_mobile/activity/tx_events.dart';
 import 'package:zunia_mobile/chains/chain_catalog.dart';
 import 'package:zunia_mobile/services/interchain/tracking.dart';
 import 'package:zunia_mobile/tokens/token_amount.dart';
 import 'package:zunia_mobile/tokens/token_identity.dart';
 import 'package:zunia_mobile/tokens/token_registry.dart';
 
-enum ActivityKind { sent, received, ibc, swap, staking, claim, governance, other }
+enum ActivityKind {
+  sent,
+  received,
+  ibc,
+  swap,
+  staking,
+  claim,
+  governance,
+
+  /// A smart contract: the account's own call, or a payout from one.
+  contract,
+  other,
+}
 
 /// One row of history.
 @immutable
@@ -42,6 +63,7 @@ class ActivityItem {
     this.from,
     this.to,
     this.channel,
+    this.contract,
     this.messageType,
     this.zuniaFee = false,
     this.swap = false,
@@ -76,6 +98,9 @@ class ActivityItem {
   final String? from;
   final String? to;
   final String? channel;
+
+  /// The contract the row is about: called, paid to, or paid by.
+  final String? contract;
 
   /// Short protobuf name, e.g. `MsgSend`.
   final String? messageType;
@@ -266,7 +291,23 @@ String? receivedDenomOf(
 final RegExp _relayerUpkeep =
     RegExp(r'\.(MsgUpdateClient|MsgAcknowledgement|MsgTimeout|MsgTimeoutOnClose)$');
 
+/// Osmosis liquidity: concentrated positions and the older balancer pools.
+final RegExp _liquidityIn = RegExp(
+  r'\.(MsgCreatePosition|MsgAddToPosition|MsgJoinPool|MsgJoinSwapExternAmountIn|MsgJoinSwapShareAmountOut)$',
+);
+final RegExp _liquidityOut =
+    RegExp(r'\.(MsgWithdrawPosition|MsgExitPool|MsgExitSwapShareAmountIn|MsgExitSwapExternAmountOut)$');
+
+/// A liquidity provider collecting what its positions earned.
+final RegExp _poolRewards = RegExp(r'\.(MsgCollectSpreadRewards|MsgCollectIncentives)$');
+
 /// The message a transaction is about, for this account.
+///
+/// A relayer's transaction usually opens with a client update and may deliver
+/// packets for many people, so the one delivering to this account wins. Then a
+/// liquidity move, which apps wrap with a swap and a transfer ("zap"), so the
+/// row says "Add liquidity" rather than "Swap". Then the first message that is
+/// not relayer upkeep.
 Map<String, Object?>? pickMessage(List<Map<String, Object?>> messages, String address) {
   for (final message in messages) {
     if (_typeUrlOf(message).endsWith('.MsgRecvPacket') &&
@@ -276,54 +317,32 @@ Map<String, Object?>? pickMessage(List<Map<String, Object?>> messages, String ad
   }
   for (final message in messages) {
     final type = _typeUrlOf(message);
+    if (_liquidityIn.hasMatch(type) || _liquidityOut.hasMatch(type)) return message;
+  }
+  for (final message in messages) {
+    final type = _typeUrlOf(message);
     if (!_relayerUpkeep.hasMatch(type) && !type.endsWith('.MsgRecvPacket')) return message;
   }
   return messages.isEmpty ? null : messages.first;
 }
 
-const int _maxForwardDepth = 4;
-
-bool _memoCallsSwap(Object? memo, [int depth = 0]) {
-  if (depth > _maxForwardDepth) return false;
-  Map<String, Object?>? parsed;
-  if (memo is String) {
-    try {
-      parsed = _record(jsonDecode(memo));
-    } on FormatException {
-      return false;
-    }
-  } else {
-    parsed = _record(memo);
-  }
-  if (parsed == null) return false;
-  final call = _record(_record(parsed['wasm'])?['msg']);
-  if (call != null && call.containsKey('osmosis_swap')) return true;
-  return _memoCallsSwap(_record(parsed['forward'])?['next'], depth + 1);
-}
-
-Map<String, Object?>? _executeMsgOf(Object? raw) {
-  final json = _record(raw);
-  if (json != null) return json;
-  if (raw is! String || raw.isEmpty) return null;
-  try {
-    return _record(jsonDecode(_decodeBase64Utf8(raw)));
-  } on Object {
-    return null;
-  }
-}
-
 const List<String> _poolSwapTypes = ['.MsgSwapExactAmountIn', '.MsgSplitRouteSwapExactAmountIn'];
 
-/// Whether a transaction swaps the way Swap signs one.
+/// Whether a transaction swaps the way Swap signs one: a contract call to
+/// Skip's entry point (`swap_and_action`) or the crosschain-swaps contract
+/// (`osmosis_swap`) with funds already on Osmosis, an ICS20 transfer whose memo
+/// calls either when it arrives (funds on another chain, directly or after
+/// packet-forward hops), or poolmanager's own swap message.
 bool isSwapTx(List<Map<String, Object?>> messages) {
   for (final message in messages) {
     final type = _typeUrlOf(message);
     if (type.contains('poolmanager') && _poolSwapTypes.any(type.endsWith)) return true;
     if (type.endsWith('.MsgExecuteContract')) {
-      final call = _executeMsgOf(message['msg']);
-      if (call != null && call.containsKey('osmosis_swap')) return true;
+      if (swapOfExecuteMsg(_text(message['contract']), jsonObjectOf(message['msg'])) != null) {
+        return true;
+      }
     }
-    if (type.endsWith('.MsgTransfer') && _memoCallsSwap(message['memo'])) return true;
+    if (type.endsWith('.MsgTransfer') && swapOfMemo(message['memo']) != null) return true;
   }
   return false;
 }
@@ -355,15 +374,86 @@ String _coinWords(String amount, _CoinFacts facts, String denom) {
   return formatTokenAmount(amount, scale, TokenAmountVariant.confirm, unit: true);
 }
 
+/// The chain an address lives on, by its bech32 prefix; the longest prefix wins.
+String? _chainOfAddress(String address) {
+  if (!ChainCatalog.isLoaded) return null;
+  String? best;
+  var length = 0;
+  for (final entry in ChainCatalog.instance.registryOnly) {
+    if (entry.network != 'mainnet' || entry.bech32Prefix.isEmpty) continue;
+    final prefix = '${entry.bech32Prefix}1';
+    if (address.startsWith(prefix) && prefix.length > length) {
+      best = entry.chainId;
+      length = prefix.length;
+    }
+  }
+  return best;
+}
+
+/// The ticker a swap pays out in, when a registry or the token table lists its
+/// output. An unlisted denom is not named: a memo can ask for any spelling.
+String? _swapOutTicker(SwapIntent? swap) {
+  final denom = swap?.outDenom;
+  if (swap == null || denom == null) return null;
+  final chainId = _chainOfAddress(swap.contract);
+  if (chainId == null) return null;
+  final identity = identityOf(chainId, denom);
+  return identity.provenance == TokenProvenance.unknown || !identity.listed ? null : identity.ticker;
+}
+
+/// `Swap ATOM for USDC.inj`, `Swap ATOM`, or `Swap` when neither side is named.
+String _swapTitle(String inTicker, String? outTicker) {
+  if (inTicker.isNotEmpty && outTicker != null) return 'Swap $inTicker for $outTicker';
+  if (inTicker.isNotEmpty) return 'Swap $inTicker';
+  return outTicker != null ? 'Swap for $outTicker' : 'Swap';
+}
+
+/// An NFT id short and plain enough for a title: ` #42`.
+String _nftLabel(Object? raw) {
+  final id = _text(raw);
+  return RegExp(r'^[A-Za-z0-9._:-]{1,32}$').hasMatch(id) ? ' #$id' : '';
+}
+
+/// Fields that hold the account that signs a message.
+const List<String> _signerFields = [
+  'sender',
+  'from_address',
+  'delegator_address',
+  'voter',
+  'depositor',
+  'proposer',
+  'signer',
+  'creator',
+  'granter',
+  'grantee',
+];
+
+/// Whether [address] signed [message].
+bool _signedBy(Map<String, Object?> message, String address) {
+  if (_signerFields.any((field) => _text(message[field]) == address)) return true;
+  final inputs = message['inputs'];
+  return inputs is List && inputs.any((input) => _text(_record(input)?['address']) == address);
+}
+
 /// Read one message into words. Unknown messages keep their type name.
+///
+/// [transfers], [contracts] and [msgIndex] say what the transaction's events
+/// recorded around the message (see `describeTx`): what a reward claim paid,
+/// what a contract paid back, which movements were this message's.
 DescribedMessage describeMessage(
   Map<String, Object?> message,
   String address,
   String chainId, {
   bool swapTx = false,
   Map<String, String> feeRecipients = const {},
+  List<TxTransfer> transfers = const [],
+  Set<String> contracts = const {},
+  int? msgIndex,
 }) {
   final type = _typeUrlOf(message);
+  final known = knownContracts();
+  String contractName(String contract) => known[contract]?.name ?? contract;
+  String contractWords(String contract) => known[contract]?.name ?? shortAddress(contract);
   final entry = ChainCatalog.isLoaded ? ChainCatalog.instance.find(chainId) : null;
   final nativeDenom = entry?.coinMinimalDenom ?? '';
   final native = identityOf(chainId, nativeDenom);
@@ -418,6 +508,38 @@ DescribedMessage describeMessage(
       facts: facts,
       words: _coinWords(coin.amount, facts, coin.denom),
     );
+  }
+
+  /// What came in for [address]: every movement to it in the transaction, or
+  /// in one message's movements when the node says which. [contractsOnly]
+  /// keeps coins a contract sent.
+  IncomingCoin? incomingFor({bool contractsOnly = false, bool ownMessage = false, String? prefer}) {
+    final coins = incomingCoins(
+      transfers,
+      address,
+      from: contractsOnly ? (sender) => contracts.contains(sender) || known.containsKey(sender) : null,
+      msgIndex: ownMessage ? msgIndex : null,
+    );
+    for (final coin in coins) {
+      if (coin.denom == prefer) return coin;
+    }
+    return coins.isEmpty ? null : coins.first;
+  }
+
+  TxCoin? bare(IncomingCoin? coin) => coin == null ? null : (denom: coin.denom, amount: coin.amount);
+
+  /// What [address] paid out in one message, when the node says which movements are its.
+  TxCoin? outgoingFor() {
+    for (final transfer in transfers) {
+      if (transfer.sender == address &&
+          transfer.recipient != address &&
+          msgIndex != null &&
+          transfer.msgIndex == msgIndex &&
+          transfer.coins.isNotEmpty) {
+        return transfer.coins.first;
+      }
+    }
+    return null;
   }
 
   if (type.endsWith('.MsgSend')) {
@@ -475,6 +597,24 @@ DescribedMessage describeMessage(
     final c = withCoin(_firstCoin(message['token']));
     final symbol = c.facts?.ticker ?? plainSymbol;
     final sender = _text(message['sender']);
+    // A transfer whose memo swaps on arrival is a swap the user signed here.
+    final swap = swapOfMemo(message['memo']);
+    if (swap != null) {
+      final out = _swapOutTicker(swap);
+      return build(
+        kind: ActivityKind.swap,
+        title: _swapTitle(symbol, out),
+        subtitle: 'via ${contractName(swap.contract)}',
+        summary: 'Swap ${c.words.isEmpty ? 'tokens' : c.words}${out == null ? '' : ' for $out'} '
+            'through ${contractWords(swap.contract)}, sent over IBC on $channel',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        from: sender.isEmpty ? address : sender,
+        to: receiver,
+        channel: channel,
+      );
+    }
     return build(
       kind: ActivityKind.ibc,
       title: 'Send $symbol over IBC'.replaceAll('  ', ' '),
@@ -576,18 +716,67 @@ DescribedMessage describeMessage(
     );
   }
 
-  if (type.contains('MsgSwap') || type.endsWith('.MsgJoinPool') || type.endsWith('.MsgExitPool')) {
-    final c = withCoin(_firstCoin(message['token_in'] ?? message['token_in_maxs']));
-    final routes = message['routes'] is List ? message['routes'] as List : const [];
-    final outDenom = routes.isEmpty ? '' : _text(_record(routes.last)?['token_out_denom']);
-    final outSymbol = outDenom.isEmpty ? '' : identityOf(chainId, outDenom).ticker;
-    final symbol = c.facts?.ticker ?? plainSymbol;
+  if (_liquidityIn.hasMatch(type) || _liquidityOut.hasMatch(type)) {
+    final adding = _liquidityIn.hasMatch(type);
+    final pool = _text(message['pool_id']);
+    final position = _text(message['position_id']);
+    final where = pool.isNotEmpty
+        ? 'pool #$pool'
+        : position.isNotEmpty
+            ? 'position #$position'
+            : 'a pool';
+    // What went in is in the message or the events; what came out only in the events.
+    final coinIn = _firstCoin(message['tokens_provided'] ?? message['token_in_maxs'] ?? message['token_in']) ??
+        outgoingFor();
+    final coinOut = adding ? null : bare(incomingFor(ownMessage: true));
+    final c = withCoin(adding ? coinIn : coinOut);
     return build(
       kind: ActivityKind.swap,
-      title: humanType(type),
-      subtitle: outSymbol.isNotEmpty ? '$symbol for $outSymbol' : type,
+      title: adding ? 'Add liquidity' : 'Remove liquidity',
+      subtitle: 'in $where',
+      summary: adding
+          ? 'Add ${c.words.isEmpty ? 'liquidity' : c.words} to $where'
+          : 'Remove liquidity from $where${c.words.isEmpty ? '' : ', receiving ${c.words}'}',
+      coin: c.coin,
+      facts: c.facts,
+      sign: adding ? '-' : '',
+    );
+  }
+
+  if (_poolRewards.hasMatch(type)) {
+    final spread = type.endsWith('.MsgCollectSpreadRewards');
+    // The row's amount is everything collected; fees and incentives usually
+    // come in one transaction.
+    final c = withCoin(bare(incomingFor(prefer: nativeDenom)));
+    return build(
+      kind: ActivityKind.claim,
+      title: spread ? 'Collect pool fees' : 'Collect incentives',
+      subtitle: 'liquidity rewards',
+      summary: spread ? 'Collect the fees your liquidity earned' : 'Collect the incentives your liquidity earned',
+      coin: c.coin,
+      facts: c.facts,
+    );
+  }
+
+  if (type.contains('MsgSwap')) {
+    final c = withCoin(_firstCoin(message['token_in'] ?? message['token_in_maxs']));
+    final routes = message['routes'] is List ? [for (final route in message['routes'] as List) _record(route)] : const <Map<String, Object?>?>[];
+    final outDenom = routes.isEmpty ? '' : _text(routes.last?['token_out_denom']);
+    final outSymbol = outDenom.isEmpty ? '' : identityOf(chainId, outDenom).ticker;
+    final pools = [
+      for (final route in routes)
+        if (_text(route?['pool_id']).isNotEmpty) _text(route?['pool_id']),
+    ];
+    return build(
+      kind: ActivityKind.swap,
+      title: _swapTitle(c.facts?.ticker ?? plainSymbol, outSymbol.isEmpty ? null : outSymbol),
+      subtitle: pools.length == 1
+          ? 'in pool #${pools.first}'
+          : pools.length > 1
+              ? 'through ${pools.length} pools'
+              : type,
       summary: c.words.isNotEmpty
-          ? '${humanType(type)}: ${c.words}${outSymbol.isNotEmpty ? ' for $outSymbol' : ''}'
+          ? 'Swap ${c.words}${outSymbol.isNotEmpty ? ' for $outSymbol' : ''}'
           : humanType(type),
       coin: c.coin,
       facts: c.facts,
@@ -595,22 +784,235 @@ DescribedMessage describeMessage(
     );
   }
 
-  if (type.endsWith('.MsgExecuteContract')) {
-    final contract = _text(message['contract']);
-    final call = _executeMsgOf(message['msg']);
-    final action = call == null || call.isEmpty ? '' : call.keys.first;
+  final call = contractCallOf(message);
+  if (call != null) {
+    final target = call.contract;
+    final args = call.args;
+    final where = contractName(target);
+    final said = contractWords(target);
+    // Someone else's call: what it did for this account is in the events
+    // (describeTx). Its action name is theirs to choose, so it is not quoted.
+    if (call.sender != address) {
+      return build(
+        kind: ActivityKind.contract,
+        title: 'Contract call',
+        subtitle: call.sender.isNotEmpty ? 'by ${call.sender}' : 'on $where',
+        summary: '${call.sender.isNotEmpty ? shortAddress(call.sender) : 'Another account'} called $said',
+        from: call.sender.isEmpty ? null : call.sender,
+        to: target,
+        contract: target,
+      );
+    }
+
+    // A CW20 token is its own contract: `transfer` and `send` move it.
+    final tokenAmount = _text(args?['amount']);
+    final cw20Coin = _digits.hasMatch(tokenAmount) && tokenAmount != '0'
+        ? (denom: 'cw20:$target', amount: tokenAmount)
+        : null;
+    final recipient = _text(args?['recipient']);
+    if (call.action == 'transfer' && cw20Coin != null && recipient.isNotEmpty) {
+      final c = withCoin(cw20Coin);
+      return build(
+        kind: ActivityKind.sent,
+        title: 'Send ${c.facts?.ticker ?? ''}'.trim(),
+        subtitle: 'to $recipient',
+        summary: 'Send ${c.words} to ${shortAddress(recipient)}',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        from: address,
+        to: recipient,
+        contract: target,
+      );
+    }
+    final next = _text(args?['contract']);
+    if (call.action == 'send' && cw20Coin != null && next.isNotEmpty) {
+      final inner = jsonObjectOf(args?['msg']);
+      final innerKeys = inner?.keys.toList() ?? const <String>[];
+      final innerSwap = swapOfExecuteMsg(next, inner);
+      final c = withCoin(cw20Coin);
+      final symbol = c.facts?.ticker ?? '';
+      if (innerSwap != null || (innerKeys.length == 1 && isSwapAction(innerKeys.first))) {
+        final out = _swapOutTicker(innerSwap);
+        return build(
+          kind: ActivityKind.swap,
+          title: _swapTitle(symbol, out),
+          subtitle: 'via ${contractName(next)}',
+          summary: 'Swap ${c.words}${out == null ? '' : ' for $out'} through ${contractWords(next)}',
+          coin: c.coin,
+          facts: c.facts,
+          sign: '-',
+          to: next,
+          contract: next,
+        );
+      }
+      return build(
+        kind: ActivityKind.contract,
+        title: 'Send $symbol to a contract'.replaceAll('  ', ' '),
+        subtitle: 'to ${contractName(next)}',
+        summary: 'Send ${c.words} to the contract ${contractWords(next)}',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        from: address,
+        to: next,
+        contract: next,
+      );
+    }
+    if (call.action == 'transfer_nft' && recipient.isNotEmpty) {
+      final label = _nftLabel(args?['token_id']);
+      return build(
+        kind: ActivityKind.sent,
+        title: 'Send NFT$label',
+        subtitle: 'to $recipient',
+        summary: 'Send NFT$label from $said to ${shortAddress(recipient)}',
+        from: address,
+        to: recipient,
+        contract: target,
+      );
+    }
+    if (call.action == 'send_nft' && next.isNotEmpty) {
+      final label = _nftLabel(args?['token_id']);
+      return build(
+        kind: ActivityKind.contract,
+        title: 'Send NFT$label to a contract',
+        subtitle: 'to ${contractName(next)}',
+        summary: 'Send NFT$label from $said to the contract ${contractWords(next)}',
+        from: address,
+        to: next,
+        contract: next,
+      );
+    }
+
+    final funds = call.funds.isEmpty ? null : call.funds.first;
+    final swap = swapOfExecuteMsg(
+      target,
+      call.action.isEmpty ? null : {call.action: args ?? <String, Object?>{}},
+    );
+    if (swap != null || isSwapAction(call.action)) {
+      final c = withCoin(funds);
+      final out = _swapOutTicker(swap);
+      return build(
+        kind: ActivityKind.swap,
+        title: _swapTitle(funds == null ? '' : c.facts?.ticker ?? '', out),
+        subtitle: 'via $where',
+        summary: 'Swap ${c.words.isEmpty ? 'tokens' : c.words}${out == null ? '' : ' for $out'} through $said',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        to: target,
+        contract: target,
+      );
+    }
+
+    // Any other action, in the contract's own words. What it attached left
+    // the account; with nothing attached, what contracts paid back came in.
+    final title = call.action.isNotEmpty
+        ? contractActionWords(call.action)
+        : call.unreadable
+            ? 'Private contract call'
+            : 'Contract call';
+    if (call.action == 'burn' && cw20Coin != null) {
+      final c = withCoin(cw20Coin);
+      return build(
+        kind: ActivityKind.contract,
+        title: 'Burn ${c.facts?.ticker ?? ''}'.trim(),
+        subtitle: 'on $where',
+        summary: 'Burn ${c.words}',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        to: target,
+        contract: target,
+      );
+    }
+    if (funds != null) {
+      final c = withCoin(funds);
+      return build(
+        kind: ActivityKind.contract,
+        title: title,
+        subtitle: 'on $where',
+        summary: '$title on $said, paying ${c.words}',
+        coin: c.coin,
+        facts: c.facts,
+        sign: '-',
+        to: target,
+        contract: target,
+      );
+    }
+    final payout = incomingFor(contractsOnly: true, ownMessage: true);
+    if (payout != null) {
+      final c = withCoin(bare(payout));
+      return build(
+        kind: ActivityKind.contract,
+        title: title,
+        subtitle: 'on $where',
+        summary: '$title on $said, receiving ${c.words}',
+        coin: c.coin,
+        facts: c.facts,
+        from: payout.sender,
+        to: target,
+        contract: target,
+      );
+    }
+    return build(
+      kind: ActivityKind.contract,
+      title: title,
+      subtitle: 'on $where',
+      summary: '$title on $said',
+      to: target,
+      contract: target,
+    );
+  }
+
+  if (type.endsWith('.MsgInstantiateContract') || type.endsWith('.MsgInstantiateContract2')) {
+    final codeId = _text(message['code_id']);
     final c = withCoin(_firstCoin(message['funds']));
     return build(
-      kind: action.contains('swap') ? ActivityKind.swap : ActivityKind.other,
-      title: action.isNotEmpty ? 'Call $action' : 'Contract call',
-      subtitle: 'on $contract',
-      summary: 'Call ${action.isNotEmpty ? action : 'a contract'} on ${shortAddress(contract)}'
-          '${c.words.isNotEmpty ? ' with ${c.words}' : ''}',
+      kind: ActivityKind.contract,
+      title: 'Create contract',
+      subtitle: codeId.isEmpty ? type : 'from code #$codeId',
+      summary: 'Create a contract${codeId.isEmpty ? '' : ' from code #$codeId'}'
+          '${c.words.isEmpty ? '' : ', paying ${c.words}'}',
       coin: c.coin,
       facts: c.facts,
       sign: '-',
-      to: contract,
-      contract: contract,
+    );
+  }
+
+  if (type.endsWith('.MsgStoreCode') || type.endsWith('.MsgStoreAndInstantiateContract')) {
+    return build(
+      kind: ActivityKind.contract,
+      title: 'Upload contract code',
+      subtitle: type,
+      summary: 'Upload contract code',
+    );
+  }
+
+  if (type.endsWith('.MsgMigrateContract')) {
+    final target = _text(message['contract']);
+    final codeId = _text(message['code_id']);
+    final subtitle = '$target${codeId.isEmpty ? '' : ' to code #$codeId'}'.trim();
+    return build(
+      kind: ActivityKind.contract,
+      title: 'Upgrade contract',
+      subtitle: subtitle.isEmpty ? type : subtitle,
+      summary: 'Upgrade ${target.isEmpty ? 'a contract' : shortAddress(target)}${codeId.isEmpty ? '' : ' to code #$codeId'}',
+      to: target.isEmpty ? null : target,
+      contract: target.isEmpty ? null : target,
+    );
+  }
+
+  if (type.endsWith('.MsgUpdateAdmin') || type.endsWith('.MsgClearAdmin')) {
+    final target = _text(message['contract']);
+    final clear = type.endsWith('.MsgClearAdmin');
+    return build(
+      kind: ActivityKind.contract,
+      title: clear ? 'Remove contract admin' : 'Change contract admin',
+      subtitle: target.isEmpty ? type : 'on $target',
+      summary: '${clear ? 'Remove the admin of' : 'Change the admin of'} ${target.isEmpty ? 'a contract' : shortAddress(target)}',
+      to: target.isEmpty ? null : target,
+      contract: target.isEmpty ? null : target,
     );
   }
 
@@ -650,11 +1052,15 @@ DescribedMessage describeMessage(
 
   if (type.endsWith('.MsgWithdrawDelegatorReward')) {
     final validator = _text(message['validator_address']);
+    // The reward is only in the events: everything the claim paid this account.
+    final c = withCoin(bare(incomingFor(prefer: nativeDenom)));
     return build(
       kind: ActivityKind.claim,
       title: 'Claim rewards',
       subtitle: validator,
       summary: 'Claim staking rewards from ${shortAddress(validator)}',
+      coin: c.coin,
+      facts: c.facts,
       from: validator,
     );
   }
@@ -681,6 +1087,136 @@ DescribedMessage describeMessage(
   );
 }
 
+/// What one transaction means for an account: its history row, and the
+/// detail's headline.
+@immutable
+class TxDescription {
+  const TxDescription({required this.described, required this.messageType});
+
+  final DescribedMessage described;
+
+  /// Short protobuf name of the message the row is about, e.g. `MsgUpdateClient`.
+  final String messageType;
+}
+
+/// The messages of a tx search row or a `/txs/{hash}` body.
+List<Map<String, Object?>> _messagesOf(Object? body) {
+  final root = _record(body);
+  final response = _record(root?['tx_response']) ?? root;
+  final tx = _record(root?['tx']) ?? _record(response?['tx']);
+  final messages = _record(tx?['body'])?['messages'];
+  return [
+    if (messages is List)
+      for (final message in messages)
+        if (_record(message) != null) _record(message)!,
+  ];
+}
+
+/// Everything [describeMessage] may read about the transaction around a message.
+typedef _TxContext = ({bool swapTx, List<TxTransfer> transfers, Set<String> contracts});
+
+_TxContext _txContext(Object? body, List<Map<String, Object?>> messages) {
+  final contracts = contractAddressesOf(body);
+  for (final message in messages) {
+    final contract = _text(message['contract']);
+    if (contract.isNotEmpty) contracts.add(contract);
+  }
+  return (swapTx: isSwapTx(messages), transfers: readTxTransfers(body), contracts: contracts);
+}
+
+/// Read one transaction for [address]: the message it is about, put into words
+/// with the coins its events show moving.
+///
+/// When someone else signed it (a relayer, a keeper settling a contract, a
+/// contract's owner) and no message names this account as the recipient, the
+/// row says what reached the account instead: a swap's output paid by a known
+/// swap contract, a payout from a contract, or a plain receipt. That is how a
+/// Skip swap arriving through ibc-hooks, or a savings circle paying out, shows
+/// as money received rather than as a relayer's "Update Client" or someone
+/// else's "Call tick".
+TxDescription? describeTx(
+  Object? body,
+  String address,
+  String chainId, {
+  Map<String, String> feeRecipients = const {},
+}) {
+  final messages = _messagesOf(body);
+  final message = pickMessage(messages, address);
+  if (message == null) return null;
+  final shared = _txContext(body, messages);
+  final described = describeMessage(
+    message,
+    address,
+    chainId,
+    swapTx: shared.swapTx,
+    feeRecipients: feeRecipients,
+    transfers: shared.transfers,
+    contracts: shared.contracts,
+    msgIndex: messages.indexOf(message),
+  );
+  final messageType = shortTypeName(_typeUrlOf(message));
+  final arriving = described.kind == ActivityKind.received ||
+      (described.kind == ActivityKind.ibc &&
+          described.amount != null &&
+          !described.amount!.startsWith('-'));
+  if (arriving || messages.any((each) => _signedBy(each, address))) {
+    return TxDescription(described: described, messageType: messageType);
+  }
+
+  final incoming = incomingCoins(shared.transfers, address);
+  if (incoming.isEmpty) return TxDescription(described: described, messageType: messageType);
+  final coin = incoming.first;
+  final sender = coin.sender;
+  final known = knownContracts()[sender];
+  final fromContract = known != null || shared.contracts.contains(sender);
+  final facts = _factsOf(identityOf(chainId, coin.denom));
+  final words = _coinWords(coin.amount, facts, coin.denom);
+
+  DescribedMessage receipt(ActivityKind kind, String title, String subtitle, String summary, {String? contract}) =>
+      DescribedMessage(
+        kind: kind,
+        title: title,
+        subtitle: subtitle,
+        summary: summary,
+        amount: coin.amount,
+        denom: coin.denom,
+        decimals: facts.decimals,
+        decimalsKnown: facts.decimalsKnown,
+        symbol: facts.ticker,
+        unknownCoin: facts.unknown,
+        from: sender,
+        to: address,
+        contract: contract,
+      );
+
+  final DescribedMessage row;
+  if (known != null && known.swap) {
+    row = receipt(
+      ActivityKind.swap,
+      'Receive ${facts.ticker} from a swap',
+      'via ${known.name}',
+      'Receive $words, the output of a swap through ${known.name}',
+      contract: sender,
+    );
+  } else if (fromContract) {
+    row = receipt(
+      ActivityKind.contract,
+      'Receive ${facts.ticker} from a contract',
+      'from $sender',
+      'Receive $words from the contract ${shortAddress(sender)}',
+      contract: sender,
+    );
+  } else {
+    row = receipt(
+      ActivityKind.received,
+      'Receive ${facts.ticker}',
+      'from $sender',
+      'Receive $words from ${shortAddress(sender)}',
+    );
+  }
+  return TxDescription(described: row, messageType: messageType);
+}
+
 /// Turn one tx search response row into a history row for [address].
 ActivityItem? activityFromTxResponse(
   Map<String, Object?> tx,
@@ -690,23 +1226,9 @@ ActivityItem? activityFromTxResponse(
 }) {
   final hash = _text(tx['txhash']);
   if (hash.isEmpty) return null;
-  final body = _record(_record(tx['tx'])?['body']);
-  final raw = body?['messages'];
-  final messages = <Map<String, Object?>>[
-    if (raw is List)
-      for (final message in raw)
-        if (_record(message) != null) _record(message)!,
-  ];
-  final message = pickMessage(messages, address);
-  if (message == null) return null;
-  final swap = isSwapTx(messages);
-  final described = describeMessage(
-    message,
-    address,
-    chainId,
-    swapTx: swap,
-    feeRecipients: feeRecipients,
-  );
+  final description = describeTx(tx, address, chainId, feeRecipients: feeRecipients);
+  if (description == null) return null;
+  final described = description.described;
   final code = tx['code'];
   return ActivityItem(
     chainId: chainId,
@@ -725,9 +1247,10 @@ ActivityItem? activityFromTxResponse(
     from: described.from,
     to: described.to,
     channel: described.channel,
-    messageType: shortTypeName(_typeUrlOf(message)),
+    contract: described.contract,
+    messageType: description.messageType,
     zuniaFee: described.zuniaFee,
-    swap: swap,
+    swap: isSwapTx(_messagesOf(tx)),
   );
 }
 
@@ -740,7 +1263,8 @@ String activitySign(ActivityItem item) {
   if (item.outgoing) return '-';
   return item.kind == ActivityKind.received ||
           item.kind == ActivityKind.ibc ||
-          item.kind == ActivityKind.claim
+          item.kind == ActivityKind.claim ||
+          (item.amount != null && (item.kind == ActivityKind.contract || item.kind == ActivityKind.swap))
       ? '+'
       : '';
 }
@@ -797,6 +1321,7 @@ class TxDetailInfo {
     required this.messages,
     required this.packets,
     required this.swap,
+    this.headline,
   });
 
   final String chainId;
@@ -816,6 +1341,11 @@ class TxDetailInfo {
   /// IBC packets the transaction sent, to follow them across chains.
   final List<ExtractedPacket> packets;
   final bool swap;
+
+  /// What the transaction means for the account, the way its history row says
+  /// it ([describeTx]): a payout another account signed reads as the payout
+  /// here too, not as their call.
+  final TxDescription? headline;
 
   /// The Zunia fee rows of a swap, if any.
   List<DescribedMessage> get zuniaFees =>
@@ -846,7 +1376,9 @@ TxDetailInfo? parseTxDetail(
       for (final message in txBody!['messages'] as List)
         if (_record(message) != null) _record(message)!,
   ];
-  final swap = isSwapTx(messages);
+  final shared = _txContext(body, messages);
+  final swap = shared.swapTx;
+  final headline = describeTx(body, address, chainId, feeRecipients: feeRecipients);
   final feeCoins = <TxFeeCoin>[];
   if (fee?['amount'] is List) {
     for (final raw in fee!['amount'] as List) {
@@ -874,21 +1406,25 @@ TxDetailInfo? parseTxDetail(
     gasWanted: _text(response['gas_wanted']).isEmpty ? null : _text(response['gas_wanted']),
     gasUsed: _text(response['gas_used']).isEmpty ? null : _text(response['gas_used']),
     messages: [
-      for (final message in messages)
+      for (var index = 0; index < messages.length; index++)
         TxDetailMessage(
-          type: shortTypeName(_typeUrlOf(message)),
+          type: shortTypeName(_typeUrlOf(messages[index])),
           described: describeMessage(
-            message,
+            messages[index],
             address,
             chainId,
             swapTx: swap,
             feeRecipients: feeRecipients,
+            transfers: shared.transfers,
+            contracts: shared.contracts,
+            msgIndex: index,
           ),
         ),
     ],
     // A failed transaction sends nothing, whatever its messages asked for.
     packets: code == 0 ? extractPacketsFromTx(body) : const [],
     swap: swap,
+    headline: headline,
   );
 }
 
@@ -897,7 +1433,7 @@ TxDetailInfo? parseTxDetail(
  * -------------------------------------------------------------------------- */
 
 /// The Activity screen's filters, in the order they are offered.
-enum ActivityFilter { all, sent, received, ibc, staking, claim, governance, swap }
+enum ActivityFilter { all, sent, received, ibc, staking, claim, governance, contract, swap }
 
 extension ActivityFilterLabel on ActivityFilter {
   String get label => switch (this) {
@@ -908,22 +1444,27 @@ extension ActivityFilterLabel on ActivityFilter {
         ActivityFilter.staking => 'Staking',
         ActivityFilter.claim => 'Claim',
         ActivityFilter.governance => 'Gov',
+        ActivityFilter.contract => 'Contracts',
         ActivityFilter.swap => 'Swap',
       };
 }
 
 /// Whether [item] belongs under [filter]. A transfer over IBC is still a send
-/// or a receipt, and claimed rewards count as staking too.
+/// or a receipt, claimed rewards count as staking too, and a contract's payout
+/// is money received.
 bool activityMatches(ActivityItem item, ActivityFilter filter) => switch (filter) {
       ActivityFilter.all => true,
       ActivityFilter.staking => item.kind == ActivityKind.staking || item.kind == ActivityKind.claim,
       ActivityFilter.sent =>
         item.kind == ActivityKind.sent || (item.kind == ActivityKind.ibc && item.outgoing),
       ActivityFilter.received =>
-        item.kind == ActivityKind.received || (item.kind == ActivityKind.ibc && !item.outgoing),
+        item.kind == ActivityKind.received ||
+            (item.kind == ActivityKind.ibc && !item.outgoing) ||
+            (item.kind == ActivityKind.contract && item.amount != null && !item.outgoing),
       ActivityFilter.ibc => item.kind == ActivityKind.ibc,
       ActivityFilter.claim => item.kind == ActivityKind.claim,
       ActivityFilter.governance => item.kind == ActivityKind.governance,
+      ActivityFilter.contract => item.kind == ActivityKind.contract,
       ActivityFilter.swap => item.kind == ActivityKind.swap || item.swap,
     };
 
