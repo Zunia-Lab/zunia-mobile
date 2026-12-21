@@ -1054,6 +1054,10 @@ class ChainClient {
     String address, {
     int limit = 15,
     Map<String, String> feeRecipients = const {},
+    // Names the `ibc/` vouchers the rows mention but nothing names, and says
+    // whether it named one; the rows are then read again. A coin sent away
+    // entirely is no longer held, so the balance reader never traced it.
+    Future<bool> Function(List<String> vouchers)? nameVouchers,
   }) async {
     final rest = _restOf(chain);
     if (rest == null || !enabled) return const [];
@@ -1068,21 +1072,26 @@ class ChainClient {
       );
     }
     final seen = <String>{};
-    final items = <ActivityItem>[];
+    final txs = <Map<String, Object?>>[];
     for (final read in reads) {
       for (final row in read.rows ?? const <Object?>[]) {
         if (row is! Map) continue;
         final tx = row.map((key, value) => MapEntry('$key', value));
         final hash = '${tx['txhash'] ?? ''}';
         if (hash.isEmpty || !seen.add(hash)) continue;
-        final item = activityFromTxResponse(
-          tx,
-          chain.chainId,
-          address,
-          feeRecipients: feeRecipients,
-        );
-        if (item != null) items.add(item);
+        txs.add(tx);
       }
+    }
+    List<ActivityItem> describe() => [
+          for (final tx in txs) ?activityFromTxResponse(tx, chain.chainId, address, feeRecipients: feeRecipients),
+        ];
+    var items = describe();
+    final unnamed = {
+      for (final item in items)
+        if (item.unknownCoin && (item.denom?.startsWith('ibc/') ?? false)) item.denom!,
+    };
+    if (nameVouchers != null && unnamed.isNotEmpty && await nameVouchers(unnamed.toList())) {
+      items = describe();
     }
     items.sort((a, b) => b.timestamp.compareTo(a.timestamp));
     return items.take(size).toList();
